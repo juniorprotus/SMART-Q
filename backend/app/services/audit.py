@@ -16,6 +16,7 @@ AUDIT_ACTION_USER_DEACTIVATE = "user.deactivate"
 AUDIT_ACTION_USER_ROLE_CHANGE = "user.role_change"
 AUDIT_ACTION_STAFF_ASSIGNMENT_CREATE = "staff_assignment.create"
 AUDIT_ACTION_STAFF_ASSIGNMENT_DELETE = "staff_assignment.delete"
+AUDIT_ACTION_ADMIN_PROVISIONED = "admin.provisioned"
 
 
 def _normalize_key(key: str) -> str:
