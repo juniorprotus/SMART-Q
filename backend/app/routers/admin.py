@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.dependencies import build_user_profile, get_current_user, require_roles
-from app.models import User, UserRole
+from app.models import Service, StaffServiceAssignment, User, UserRole
 from app.schemas import UserProfileResponse, normalize_and_validate_email
 from app.security import hash_password
 from app.services.audit import (
@@ -14,6 +14,8 @@ from app.services.audit import (
     AUDIT_ACTION_ADMIN_CREATED,
     AUDIT_ACTION_ADMIN_DEACTIVATED,
     AUDIT_ACTION_ADMIN_ROLE_CHANGED,
+    AUDIT_ACTION_STAFF_ASSIGNMENT_CREATE,
+    AUDIT_ACTION_STAFF_ASSIGNMENT_DELETE,
     log_action,
 )
 
@@ -61,6 +63,21 @@ class ChangeRoleRequest(BaseModel):
         if role not in (UserRole.STUDENT.value, UserRole.STAFF.value):
             raise ValueError("Role must be 'student' or 'staff'.")
         return role
+
+
+class AssignStaffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: int = Field(gt=0)
+    service_id: int = Field(gt=0)
+
+
+class StaffAssignmentResponse(BaseModel):
+    assignment_id: int
+    user_id: int
+    service_id: int
+    service_name: str
+    service_is_active: bool
 
 
 # --- Mutation helper ---
@@ -441,6 +458,223 @@ def change_user_role(
         response = build_user_profile(target)
         session.commit()
         return response
+    except OperationalError:
+        conn.rollback()
+        raise _admin_503()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error.",
+        )
+    finally:
+        conn.close()
+
+
+@router.get(
+    "/users/{user_id}/assignments",
+    response_model=list[StaffAssignmentResponse],
+)
+def list_staff_assignments(
+    user_id: int,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    request_db: Session = Depends(get_db),
+):
+    target = request_db.scalar(select(User).where(User.id == user_id))
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+    if target.role != UserRole.STAFF.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Assignments can only be managed for staff members.",
+        )
+
+    statement = (
+        select(StaffServiceAssignment, Service)
+        .join(Service, StaffServiceAssignment.service_id == Service.id)
+        .where(StaffServiceAssignment.user_id == user_id)
+        .order_by(Service.name.asc())
+    )
+    results = request_db.execute(statement).all()
+    return [
+        StaffAssignmentResponse(
+            assignment_id=assignment.id,
+            user_id=assignment.user_id,
+            service_id=assignment.service_id,
+            service_name=service.name,
+            service_is_active=service.is_active,
+        )
+        for assignment, service in results
+    ]
+
+
+@router.post(
+    "/assignments",
+    response_model=StaffAssignmentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def assign_staff_to_service(
+    request: AssignStaffRequest,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    request_db: Session = Depends(get_db),
+):
+    engine = request_db.get_bind()
+    conn = engine.connect()
+    try:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        session = Session(
+            bind=conn, join_transaction_mode="control_fully"
+        )
+
+        # Validate target user.
+        target = session.scalar(select(User).where(User.id == request.user_id))
+        if target is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found.",
+            )
+        if target.role != UserRole.STAFF.value:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Only staff members can be assigned to services.",
+            )
+        if not target.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot assign an inactive staff member.",
+            )
+
+        # Validate service.
+        service = session.scalar(
+            select(Service).where(Service.id == request.service_id)
+        )
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Service not found.",
+            )
+        if not service.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot assign staff to an inactive service.",
+            )
+
+        # Check for duplicate assignment.
+        existing = session.scalar(
+            select(StaffServiceAssignment).where(
+                StaffServiceAssignment.user_id == request.user_id,
+                StaffServiceAssignment.service_id == request.service_id,
+            )
+        )
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This staff member is already assigned to this service.",
+            )
+
+        assignment = StaffServiceAssignment(
+            user_id=request.user_id,
+            service_id=request.service_id,
+        )
+        session.add(assignment)
+        session.flush()
+
+        log_action(
+            session,
+            AUDIT_ACTION_STAFF_ASSIGNMENT_CREATE,
+            actor_id=current_user.id,
+            target_user_id=target.id,
+            detail={
+                "user_id": target.id,
+                "service_id": service.id,
+                "service_name": service.name,
+            },
+        )
+
+        response = StaffAssignmentResponse(
+            assignment_id=assignment.id,
+            user_id=assignment.user_id,
+            service_id=assignment.service_id,
+            service_name=service.name,
+            service_is_active=service.is_active,
+        )
+        session.commit()
+        return response
+    except IntegrityError:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This staff member is already assigned to this service.",
+        )
+    except OperationalError:
+        conn.rollback()
+        raise _admin_503()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error.",
+        )
+    finally:
+        conn.close()
+
+
+@router.delete(
+    "/assignments/{assignment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_staff_assignment(
+    assignment_id: int,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    request_db: Session = Depends(get_db),
+):
+    engine = request_db.get_bind()
+    conn = engine.connect()
+    try:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        session = Session(
+            bind=conn, join_transaction_mode="control_fully"
+        )
+
+        assignment = session.scalar(
+            select(StaffServiceAssignment).where(
+                StaffServiceAssignment.id == assignment_id
+            )
+        )
+        if assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Assignment not found.",
+            )
+
+        user_id = assignment.user_id
+        service_id = assignment.service_id
+        service_name = assignment.service.name
+
+        session.delete(assignment)
+
+        log_action(
+            session,
+            AUDIT_ACTION_STAFF_ASSIGNMENT_DELETE,
+            actor_id=current_user.id,
+            target_user_id=user_id,
+            detail={
+                "user_id": user_id,
+                "service_id": service_id,
+                "service_name": service_name,
+            },
+        )
+
+        session.commit()
     except OperationalError:
         conn.rollback()
         raise _admin_503()

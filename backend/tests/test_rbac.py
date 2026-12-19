@@ -116,6 +116,9 @@ class RBACASGITestClient:
     def patch(self, path: str, json_body: dict | None = None, headers: dict | None = None):
         return self.request("PATCH", path, json_body=json_body, headers=headers)
 
+    def delete(self, path: str, headers: dict | None = None):
+        return self.request("DELETE", path, headers=headers)
+
 
 class RBACEnforcementTests(unittest.TestCase):
     def setUp(self):
@@ -662,6 +665,242 @@ class RBACEnforcementTests(unittest.TestCase):
         code, _ = self.client.post(
             "/api/services/9999/call-next",
             headers=self.admin_headers,
+        )
+        self.assertEqual(code, 404)
+
+
+class AdminAssignmentRBACIntegrationTests(unittest.TestCase):
+    """RBAC integration tests for staff service assignment management."""
+
+    def setUp(self):
+        self._prev_secret = os.environ.get("SECRET_KEY")
+        os.environ["SECRET_KEY"] = "test-only-assign-rbac-jwt-secret-key-2026"
+        get_settings.cache_clear()
+
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.temp_dir.name, "test_assign_rbac.db")
+        self.engine = create_engine(
+            f"sqlite:///{self.db_path}",
+            connect_args={"check_same_thread": False},
+        )
+        self.TestingSessionLocal = sessionmaker(
+            bind=self.engine,
+            autoflush=False,
+            autocommit=False,
+        )
+        Base.metadata.create_all(bind=self.engine)
+        ensure_queue_indexes(self.engine)
+
+        with self.TestingSessionLocal() as db:
+            self.exam_service = Service(
+                name="Examination Office",
+                description="Exam enquiries",
+                average_service_minutes=5,
+                is_active=True,
+            )
+            self.finance_service = Service(
+                name="Finance Office",
+                description="Fee enquiries",
+                average_service_minutes=7,
+                is_active=True,
+            )
+            self.admin_user = User(
+                email="admin@example.edu",
+                full_name="System Admin",
+                password_hash=hash_password("AdminPassword123!"),
+                role=UserRole.ADMIN.value,
+                is_active=True,
+            )
+            self.staff_user = User(
+                email="staff@example.edu",
+                full_name="Queue Staff",
+                password_hash=hash_password("StaffPassword123!"),
+                role=UserRole.STAFF.value,
+                is_active=True,
+            )
+            db.add_all(
+                [self.exam_service, self.finance_service, self.admin_user, self.staff_user]
+            )
+            db.commit()
+            db.refresh(self.exam_service)
+            db.refresh(self.finance_service)
+            db.refresh(self.admin_user)
+            db.refresh(self.staff_user)
+
+        self.admin_token = create_access_token(
+            user_id=self.admin_user.id, role=UserRole.ADMIN.value
+        )
+        self.staff_token = create_access_token(
+            user_id=self.staff_user.id, role=UserRole.STAFF.value
+        )
+
+        def override_get_db():
+            db = self.TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        self.client = RBACASGITestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        self.engine.dispose()
+        self.temp_dir.cleanup()
+        if self._prev_secret is None:
+            os.environ.pop("SECRET_KEY", None)
+        else:
+            os.environ["SECRET_KEY"] = self._prev_secret
+        get_settings.cache_clear()
+
+    def _admin_headers(self):
+        return {"Authorization": f"Bearer {self.admin_token}"}
+
+    def _staff_headers(self):
+        return {"Authorization": f"Bearer {self.staff_token}"}
+
+    def test_assigning_staff_grants_service_access(self):
+        # Staff starts with no assignments.
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.exam_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 403)
+
+        # Admin assigns staff to exam service.
+        code, created = self.client.post(
+            "/api/admin/assignments",
+            {"user_id": self.staff_user.id, "service_id": self.exam_service.id},
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 201)
+        assignment_id = created["assignment_id"]
+
+        # Staff can now access the assigned service.
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.exam_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 200)
+
+        code, _ = self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 404)  # No waiting tickets, but access granted
+
+        # Removing the assignment revokes access.
+        code, _ = self.client.delete(
+            f"/api/admin/assignments/{assignment_id}",
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 204)
+
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.exam_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 403)
+
+    def test_staff_assignments_to_multiple_services(self):
+        code1, _ = self.client.post(
+            "/api/admin/assignments",
+            {"user_id": self.staff_user.id, "service_id": self.exam_service.id},
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code1, 201)
+
+        code2, _ = self.client.post(
+            "/api/admin/assignments",
+            {"user_id": self.staff_user.id, "service_id": self.finance_service.id},
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code2, 201)
+
+        # Staff can access both services.
+        code, exam_list = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.exam_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 200)
+
+        code, finance_list = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.finance_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 200)
+
+        # Removing one assignment revokes only that service.
+        code, _ = self.client.get(
+            f"/api/admin/users/{self.staff_user.id}/assignments",
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 200)
+
+        # Remove exam assignment.
+        with self.TestingSessionLocal() as db:
+            assignment = db.scalar(
+                select(StaffServiceAssignment).where(
+                    StaffServiceAssignment.user_id == self.staff_user.id,
+                    StaffServiceAssignment.service_id == self.exam_service.id,
+                )
+            )
+            self.assertIsNotNone(assignment)
+            exam_assignment_id = assignment.id
+
+        code, _ = self.client.delete(
+            f"/api/admin/assignments/{exam_assignment_id}",
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 204)
+
+        # Exam access revoked.
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.exam_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 403)
+
+        # Finance access still works.
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.finance_service.id},
+            headers=self._staff_headers(),
+        )
+        self.assertEqual(code, 200)
+
+    def test_administrator_retains_all_service_access_without_assignments(self):
+        # Admin has no staff_service_assignments but can access all services.
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.exam_service.id},
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 200)
+
+        code, _ = self.client.get(
+            "/api/tickets",
+            params={"service_id": self.finance_service.id},
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 200)
+
+        code, _ = self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self._admin_headers(),
+        )
+        self.assertEqual(code, 404)  # No tickets, but access granted
+
+        code, _ = self.client.post(
+            f"/api/services/{self.finance_service.id}/call-next",
+            headers=self._admin_headers(),
         )
         self.assertEqual(code, 404)
 
