@@ -1,0 +1,19 @@
+# Python
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Database files and backups
+*.db
+*.sqlite
+*.sqlite3
+backend/backups/
+
+# Node
+frontend/node_modules/
+frontend/dist/
