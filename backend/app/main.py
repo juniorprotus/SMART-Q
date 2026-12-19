@@ -26,6 +26,7 @@ from app.models import (
     User,
     UserRole,
 )
+from app.routers.admin import router as admin_router
 from app.schemas import (
     AuthTokenResponse,
     ServiceResponse,
@@ -112,6 +113,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(admin_router, prefix="/api/admin")
 
 
 @app.get("/")
