@@ -1093,3 +1093,106 @@
     justify-content: space-between;
   }
 }
+
+.account-type-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.account-card {
+  background: #fff;
+  border: 1px solid #e6ebf2;
+  border-radius: 12px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  cursor: default;
+  transition: 0.2s;
+}
+
+.account-card:hover {
+  border-color: #54c8d9;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+}
+
+.account-card-icon {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: #e8f7fa;
+  color: #078ca7;
+  border-radius: 10px;
+  font-size: 20px;
+}
+
+.account-card-info h3 {
+  color: #20304a;
+  font-size: 16px;
+  margin: 0 0 6px;
+}
+
+.account-card-info p {
+  color: #8b97a8;
+  font-size: 11px;
+  margin: 0 0 0;
+  line-height: 1.5;
+}
+
+.account-card-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.account-card-actions .join-button {
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #11a9c5;
+  background: #fff;
+  color: #078ca7;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.account-card-actions .join-button:hover {
+  background: #078ca7;
+  color: #fff;
+}
+
+.account-card-actions .register-button {
+  border-color: #12b7d3;
+  color: #078aa5;
+}
+
+.account-card-actions .register-button:hover {
+  background: #12b7d3;
+  color: #fff;
+}
+
+.account-card-note {
+  margin: 0;
+  font-size: 10px;
+  color: #8a96a9;
+  font-style: italic;
+}
+
+.account-type-notes {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid #e6ebf2;
+}
+
+.account-type-notes p {
+  color: #8a96a9;
+  font-size: 11px;
+  line-height: 1.5;
+}

@@ -1,4 +1,5 @@
 export type TicketStatus = 'waiting' | 'serving' | 'completed' | 'cancelled'
+export type UserRole = 'student' | 'staff' | 'admin'
 
 export interface Service {
   id: number
@@ -19,5 +20,32 @@ export interface Ticket {
 
 export interface StaffTicket extends Ticket {
   id: number
+  service_id: number
+}
+
+export interface UserProfile {
+  id: number
+  email: string
+  full_name: string
+  role: UserRole
+  assigned_service_ids: number[]
+}
+
+export interface StaffAssignment {
+  assignment_id: number
+  user_id: number
+  service_id: number
+  service_name: string
+  service_is_active: boolean
+}
+
+export interface CreateStaffRequest {
+  email: string
+  full_name: string
+  password: string
+}
+
+export interface AssignStaffRequest {
+  user_id: number
   service_id: number
 }

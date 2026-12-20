@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ApiError,
   QUEUE_POLL_INTERVAL_MS,
   callNextTicket,
   cancelTicket,
@@ -10,7 +11,11 @@ import {
 import type { Service, StaffTicket } from '../types/queue'
 
 interface StaffDashboardProps {
-  onNavigate: (path: '/' | '/staff') => void
+  onStaffLogout: () => void
+  onNavigate: (
+    path: '/' | '/staff' | '/login/student' | '/register' | '/login/staff'
+  ) => void
+  assignedServiceIds: number[]
 }
 
 function isSameStaffTicket(
@@ -47,7 +52,11 @@ function formatCreatedTime(value: string): string {
   })
 }
 
-export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
+export function StaffDashboard({
+  onStaffLogout,
+  onNavigate,
+  assignedServiceIds,
+}: StaffDashboardProps) {
   const [services, setServices] = useState<Service[]>([])
   const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null)
   const [servingTicket, setServingTicket] = useState<StaffTicket | null>(null)
@@ -64,6 +73,14 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
   const activeActionRef = useRef<string | null>(null)
   const selectedServiceIdRef = useRef<number | null>(null)
   const lastErrorWasPollRef = useRef(false)
+
+  const handleAuthError = useCallback((err: unknown): boolean => {
+    if (err instanceof ApiError && err.status === 401) {
+      onStaffLogout()
+      return true
+    }
+    return false
+  }, [onStaffLogout])
 
   useEffect(() => {
     activeActionRef.current = activeAction
@@ -103,6 +120,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
         setError(null)
       }
     } catch (err) {
+      if (handleAuthError(err)) return
       if (
         requestId !== queueRequestSeq.current ||
         selectedServiceIdRef.current !== serviceId
@@ -124,7 +142,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
         setIsLoadingQueue(false)
       }
     }
-  }, [])
+  }, [handleAuthError])
 
   // Load active services on mount
   useEffect(() => {
@@ -135,10 +153,21 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
         const data = await fetchServices()
         if (ignore) return
 
-        setServices(data)
-        if (data.length > 0) {
+        // Staff can only access assigned services.
+        const availableServices =
+          assignedServiceIds.length > 0
+            ? data.filter((s) => assignedServiceIds.includes(s.id))
+            : []
+
+        if (ignore) return
+
+        setServices(availableServices)
+
+        if (availableServices.length > 0) {
           setIsLoadingQueue(true)
-          setSelectedServiceId(data[0].id)
+          setSelectedServiceId(availableServices[0].id)
+        } else {
+          setSelectedServiceId(null)
         }
       } catch (err) {
         if (ignore) return
@@ -159,7 +188,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
     return () => {
       ignore = true
     }
-  }, [])
+  }, [assignedServiceIds])
 
   // Fetch and poll serving + waiting queues every 5s for selectedServiceId
   useEffect(() => {
@@ -202,6 +231,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
           setError(null)
         }
       } catch (err) {
+        if (handleAuthError(err)) return
         if (ignore || requestId !== queueRequestSeq.current) return
         lastErrorWasPollRef.current = isBackgroundPoll
         setError(
@@ -231,7 +261,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
       queueRequestSeq.current += 1
       window.clearInterval(intervalId)
     }
-  }, [selectedServiceId])
+  }, [selectedServiceId, handleAuthError])
 
   const selectedService = services.find(
     (service) => service.id === selectedServiceId
@@ -289,6 +319,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
       await loadQueues(selectedServiceId)
       setStatusMessage(`Now serving ${called.ticket_number}.`)
     } catch (err) {
+      if (handleAuthError(err)) return
       setError(
         err instanceof Error
           ? err.message
@@ -316,6 +347,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
       await loadQueues(selectedServiceId)
       setStatusMessage(`Marked ${completed.ticket_number} as completed.`)
     } catch (err) {
+      if (handleAuthError(err)) return
       setError(
         err instanceof Error
           ? err.message
@@ -344,6 +376,7 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
       await loadQueues(selectedServiceId)
       setStatusMessage(`Cancelled waiting ticket ${cancelled.ticket_number}.`)
     } catch (err) {
+      if (handleAuthError(err)) return
       setError(
         err instanceof Error
           ? err.message
@@ -436,6 +469,14 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
                 : '↻ Refresh Queue'}
             </button>
 
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={onStaffLogout}
+            >
+              Sign out
+            </button>
+
             <div className="profile">
               <div className="avatar staff-avatar">STF</div>
               <div>
@@ -463,7 +504,8 @@ export function StaffDashboard({ onNavigate }: StaffDashboardProps) {
 
           {!isLoadingServices && services.length === 0 && !error && (
             <p className="empty-state-text">
-              No active services are available to manage.
+              No service has been assigned to your account. Please contact your
+              administrator.
             </p>
           )}
 

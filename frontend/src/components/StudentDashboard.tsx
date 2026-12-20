@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   QUEUE_POLL_INTERVAL_MS,
@@ -9,7 +9,10 @@ import {
 import type { Service, Ticket } from '../types/queue'
 
 interface StudentDashboardProps {
-  onNavigate: (path: '/' | '/staff') => void
+  onNavigate: (
+    path: '/' | '/staff' | '/login/student' | '/register' | '/login/staff'
+  ) => void
+  onStudentLogout: () => void
 }
 
 const ACTIVE_TICKET_STORAGE_KEY = 'smartq_active_ticket'
@@ -65,7 +68,10 @@ function isSameTicketState(left: Ticket | null, right: Ticket): boolean {
   )
 }
 
-export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
+export function StudentDashboard({
+  onNavigate,
+  onStudentLogout,
+}: StudentDashboardProps) {
   const [services, setServices] = useState<Service[]>([])
   const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null)
   const [ticket, setTicket] = useState<Ticket | null>(null)
@@ -81,6 +87,14 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
   const isPollingTicketRef = useRef(false)
   const isSubmittingRef = useRef(false)
   const lastErrorWasPollRef = useRef(false)
+
+  const handleAuthError = useCallback((err: unknown): boolean => {
+    if (err instanceof ApiError && err.status === 401) {
+      onStudentLogout()
+      return true
+    }
+    return false
+  }, [onStudentLogout])
 
   useEffect(() => {
     activeTicketNumberRef.current = ticket?.ticket_number ?? null
@@ -118,6 +132,7 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
             }
           } else {
             const reason = ticketResult.reason
+            if (handleAuthError(reason)) return
             if (reason instanceof ApiError && reason.status === 404) {
               clearSavedActiveTicket()
               recoveryError =
@@ -152,6 +167,7 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
           }
         } else {
           const reason = servicesResult.reason
+          if (handleAuthError(reason)) return
           lastErrorWasPollRef.current = false
           setError(
             reason instanceof Error
@@ -171,7 +187,7 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
     return () => {
       ignore = true
     }
-  }, [])
+  }, [handleAuthError])
 
   const ticketNumber = ticket?.ticket_number ?? null
   const ticketStatus = ticket?.status ?? null
@@ -216,6 +232,8 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
           return
         }
 
+        if (handleAuthError(err)) return
+
         if (err instanceof ApiError && err.status === 404) {
           clearSavedActiveTicket()
           activeTicketNumberRef.current = null
@@ -246,7 +264,7 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
       ignore = true
       window.clearInterval(intervalId)
     }
-  }, [ticketNumber, ticketStatus])
+  }, [ticketNumber, ticketStatus, handleAuthError])
 
   const selectedService = services.find(
     (service) => service.id === selectedServiceId
@@ -308,6 +326,7 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
       }
       setTicket(data)
     } catch (err) {
+      if (handleAuthError(err)) return
       lastErrorWasPollRef.current = false
       setError(
         err instanceof Error
@@ -386,6 +405,13 @@ export function StudentDashboard({ onNavigate }: StudentDashboardProps) {
               <strong>Student</strong>
               <span>University visitor</span>
             </div>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={onStudentLogout}
+            >
+              Sign out
+            </button>
           </div>
         </header>
 

@@ -219,6 +219,28 @@ class AuthenticationTests(unittest.TestCase):
         self.assertEqual(code2, 409)
         self.assertIn("email", body2["detail"].lower())
 
+    def test_duplicate_university_id_rejected(self):
+        payload1 = {
+            "email": "student.one@example.edu",
+            "full_name": "First Student",
+            "password": "StrongPassword123!",
+            "university_id": "STD-DUP-001",
+        }
+        code1, _ = self.client.post("/api/auth/register", payload1)
+        self.assertEqual(code1, 201)
+
+        code2, body2 = self.client.post(
+            "/api/auth/register",
+            {
+                "email": "student.two@example.edu",
+                "full_name": "Second Student",
+                "password": "AnotherPassword123!",
+                "university_id": "STD-DUP-001",
+            },
+        )
+        self.assertEqual(code2, 409)
+        self.assertIn("university id", body2["detail"].lower())
+
     def test_student_registration_cannot_create_staff_or_admin(self):
         for attempted_role in ("staff", "admin"):
             email = f"escalate.{attempted_role}@example.edu"
