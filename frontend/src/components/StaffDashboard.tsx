@@ -16,6 +16,7 @@ interface StaffDashboardProps {
     path: '/' | '/staff' | '/login/student' | '/register' | '/login/staff'
   ) => void
   assignedServiceIds: number[]
+  fullName: string
 }
 
 function isSameStaffTicket(
@@ -56,6 +57,7 @@ export function StaffDashboard({
   onStaffLogout,
   onNavigate,
   assignedServiceIds,
+  fullName,
 }: StaffDashboardProps) {
   const [services, setServices] = useState<Service[]>([])
   const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null)
@@ -480,8 +482,8 @@ export function StaffDashboard({
             <div className="profile">
               <div className="avatar staff-avatar">STF</div>
               <div>
-                <strong>Service Staff</strong>
-                <span>Queue operator</span>
+                <strong>Staff</strong>
+                <span>Welcome, {fullName}</span>
               </div>
             </div>
           </div>

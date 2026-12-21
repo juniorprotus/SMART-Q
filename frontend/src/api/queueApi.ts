@@ -14,8 +14,11 @@ export const QUEUE_POLL_INTERVAL_MS = 5000
 export const STAFF_TOKEN_STORAGE_KEY = 'smartq_staff_token'
 export const STAFF_ROLE_STORAGE_KEY = 'smartq_staff_role'
 export const STAFF_ASSIGNED_SERVICE_IDS_STORAGE_KEY = 'smartq_staff_assigned_service_ids'
+export const STAFF_FULL_NAME_STORAGE_KEY = 'smartq_staff_full_name'
 export const STUDENT_TOKEN_STORAGE_KEY = 'smartq_student_token'
 export const STUDENT_ROLE_STORAGE_KEY = 'smartq_student_role'
+export const STUDENT_FULL_NAME_STORAGE_KEY = 'smartq_student_full_name'
+export const STUDENT_ID_STORAGE_KEY = 'smartq_student_id'
 
 export class ApiError extends Error {
   status: number
@@ -119,6 +122,32 @@ export function clearStaffAssignedServiceIds(): void {
   }
 }
 
+export function getStoredStaffFullName(): string | null {
+  try {
+    const value = window.localStorage.getItem(STAFF_FULL_NAME_STORAGE_KEY)
+    const trimmed = value?.trim()
+    return trimmed ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
+export function storeStaffFullName(fullName: string): void {
+  try {
+    window.localStorage.setItem(STAFF_FULL_NAME_STORAGE_KEY, fullName)
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
+export function clearStaffFullName(): void {
+  try {
+    window.localStorage.removeItem(STAFF_FULL_NAME_STORAGE_KEY)
+  } catch {
+    // Ignore restricted context errors
+  }
+}
+
 export function getStoredStudentToken(): string | null {
   try {
     const value = window.localStorage.getItem(STUDENT_TOKEN_STORAGE_KEY)
@@ -166,6 +195,91 @@ export function storeStudentRole(role: string): void {
 export function clearStudentRole(): void {
   try {
     window.localStorage.removeItem(STUDENT_ROLE_STORAGE_KEY)
+  } catch {
+    // Ignore restricted context errors
+  }
+}
+
+export function getStoredStudentFullName(): string | null {
+  try {
+    const value = window.localStorage.getItem(STUDENT_FULL_NAME_STORAGE_KEY)
+    const trimmed = value?.trim()
+    return trimmed ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
+export function storeStudentFullName(fullName: string): void {
+  try {
+    window.localStorage.setItem(STUDENT_FULL_NAME_STORAGE_KEY, fullName)
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
+export function clearStudentFullName(): void {
+  try {
+    window.localStorage.removeItem(STUDENT_FULL_NAME_STORAGE_KEY)
+  } catch {
+    // Ignore restricted context errors
+  }
+}
+
+export function getStoredStudentId(): number | null {
+  try {
+    const value = window.localStorage.getItem(STUDENT_ID_STORAGE_KEY)
+    const trimmed = value?.trim()
+    if (!trimmed) return null
+    const parsed = Number(trimmed)
+    return Number.isNaN(parsed) ? null : parsed
+  } catch {
+    return null
+  }
+}
+
+export function storeStudentId(userId: number): void {
+  try {
+    window.localStorage.setItem(STUDENT_ID_STORAGE_KEY, String(userId))
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
+export function clearStudentId(): void {
+  try {
+    window.localStorage.removeItem(STUDENT_ID_STORAGE_KEY)
+  } catch {
+    // Ignore restricted context errors
+  }
+}
+
+export function getStoredActiveTicket(studentId: number): string | null {
+  try {
+    const value = window.localStorage.getItem(
+      `smartq_active_ticket_${studentId}`
+    )
+    const trimmed = value?.trim()
+    return trimmed ? trimmed : null
+  } catch {
+    return null
+  }
+}
+
+export function storeActiveTicket(ticketNumber: string, ownerId: number): void {
+  try {
+    window.localStorage.setItem(
+      `smartq_active_ticket_${ownerId}`,
+      ticketNumber
+    )
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
+export function clearActiveTicket(studentId: number): void {
+  try {
+    window.localStorage.removeItem(`smartq_active_ticket_${studentId}`)
   } catch {
     // Ignore restricted context errors
   }
@@ -262,13 +376,18 @@ async function requestJson<T>(
   path: string,
   options: RequestInit | undefined,
   fallbackError: string,
-  authenticated = false
+  authenticated = false,
+  clearOnAuthFail?: 'student' | 'staff'
 ): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, options)
   const data = await parseJsonSafe(response)
 
   if (authenticated && response.status === 401) {
-    clearStaffToken()
+    if (clearOnAuthFail === 'student') {
+      clearStudentToken()
+    } else {
+      clearStaffToken()
+    }
   }
 
   if (!response.ok) {
@@ -305,7 +424,8 @@ export function createTicket(serviceId: number): Promise<Ticket> {
       body: JSON.stringify({ service_id: serviceId }),
     },
     'Unable to generate your ticket.',
-    true
+    true,
+    'student'
   )
 }
 
@@ -314,7 +434,8 @@ export function fetchTicket(ticketNumber: string): Promise<Ticket> {
     `/api/tickets/${encodeURIComponent(ticketNumber)}`,
     { headers: getStudentAuthHeaders() },
     'Unable to refresh your ticket status.',
-    true
+    true,
+    'student'
   )
 }
 
@@ -330,7 +451,8 @@ export function fetchTickets(
     `/api/tickets?${params.toString()}`,
     { headers: getStaffAuthHeaders() },
     `Unable to load ${status} tickets.`,
-    true
+    true,
+    'staff'
   )
 }
 
@@ -342,7 +464,8 @@ export function callNextTicket(serviceId: number): Promise<StaffTicket> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to call the next waiting student.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -354,7 +477,8 @@ export function completeTicket(ticketNumber: string): Promise<StaffTicket> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to mark the ticket as completed.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -366,7 +490,8 @@ export function cancelTicket(ticketNumber: string): Promise<StaffTicket> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to cancel the waiting ticket.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -394,7 +519,8 @@ export function fetchUsers(
     `/api/admin/users${query}`,
     { headers: getStaffAuthHeaders() },
     'Unable to load staff accounts.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -412,7 +538,8 @@ export function createStaffUser(
       body: JSON.stringify(data),
     },
     'Unable to create staff account.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -424,7 +551,8 @@ export function activateUser(userId: number): Promise<UserProfile> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to activate user.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -436,7 +564,8 @@ export function deactivateUser(userId: number): Promise<UserProfile> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to deactivate user.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -447,7 +576,8 @@ export function fetchAssignments(
     `/api/admin/users/${userId}/assignments`,
     { headers: getStaffAuthHeaders() },
     'Unable to load service assignments.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -465,7 +595,8 @@ export function createAssignment(
       body: JSON.stringify(data),
     },
     'Unable to create service assignment.',
-    true
+    true,
+    'staff'
   )
 }
 
@@ -477,6 +608,7 @@ export function removeAssignment(assignmentId: number): Promise<void> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to remove service assignment.',
-    true
+    true,
+    'staff'
   )
 }

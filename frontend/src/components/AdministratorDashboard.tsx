@@ -10,11 +10,13 @@ interface AdministratorDashboardProps {
   onNavigate: (
     path: '/' | '/staff' | '/login/student' | '/register' | '/login/staff'
   ) => void
+  fullName: string
 }
 
 export function AdministratorDashboard({
   onStaffLogout,
   onNavigate,
+  fullName,
 }: AdministratorDashboardProps) {
   const [activeSection, setActiveSection] = useState<AdminSection>('staff')
 
@@ -106,6 +108,13 @@ export function AdministratorDashboard({
           <div>
             <span className="breadcrumb">Administrator / Queue Management</span>
             <h1>Administrator Console</h1>
+          </div>
+          <div className="profile">
+            <div className="avatar">ADM</div>
+            <div>
+              <strong>Administrator</strong>
+              <span>Welcome, {fullName}</span>
+            </div>
           </div>
         </header>
 

@@ -8,18 +8,27 @@ import { StudentRegister } from './components/StudentRegister'
 import { UnifiedAuthLandingPage } from './components/UnifiedAuthLandingPage'
 import {
   clearStaffAssignedServiceIds,
+  clearStaffFullName,
   clearStaffRole,
   clearStaffToken,
+  clearStudentFullName,
+  clearStudentId,
   clearStudentRole,
   clearStudentToken,
   getStoredStaffAssignedServiceIds,
+  getStoredStaffFullName,
   getStoredStaffRole,
   getStoredStaffToken,
+  getStoredStudentFullName,
+  getStoredStudentId,
   getStoredStudentRole,
   getStoredStudentToken,
   storeStaffAssignedServiceIds,
+  storeStaffFullName,
   storeStaffRole,
   storeStaffToken,
+  storeStudentFullName,
+  storeStudentId,
   storeStudentRole,
   storeStudentToken,
 } from './api/queueApi'
@@ -43,20 +52,56 @@ function getRouteFromLocation(): AppRoute {
 
 function App() {
   const [route, setRoute] = useState<AppRoute>(getRouteFromLocation)
-  const [staffToken, setStaffToken] = useState<string | null>(() =>
-    getStoredStaffToken()
-  )
-  const [staffRole, setStaffRole] = useState<string | null>(() =>
-    getStoredStaffRole()
-  )
+  const [staffToken, setStaffToken] = useState<string | null>(() => {
+    const token = getStoredStaffToken()
+    const role = getStoredStaffRole()
+    if (token && !(role === 'staff' || role === 'admin')) {
+      clearStaffToken()
+      clearStaffRole()
+      clearStaffAssignedServiceIds()
+      clearStaffFullName()
+      return null
+    }
+    return token
+  })
+  const [staffRole, setStaffRole] = useState<string | null>(() => {
+    const role = getStoredStaffRole()
+    if (role !== 'staff' && role !== 'admin') {
+      clearStaffToken()
+      clearStaffRole()
+      clearStaffAssignedServiceIds()
+      clearStaffFullName()
+      return null
+    }
+    return role
+  })
   const [staffAssignedServiceIds, setStaffAssignedServiceIds] = useState<
     number[]
-  >(() => getStoredStaffAssignedServiceIds())
+  >(() => {
+    const role = getStoredStaffRole()
+    if (role !== 'staff' && role !== 'admin') {
+      return []
+    }
+    return getStoredStaffAssignedServiceIds()
+  })
+  const [staffFullName, setStaffFullName] = useState<string | null>(() => {
+    const role = getStoredStaffRole()
+    if (role !== 'staff' && role !== 'admin') {
+      return null
+    }
+    return getStoredStaffFullName()
+  })
   const [studentToken, setStudentToken] = useState<string | null>(() =>
     getStoredStudentToken()
   )
   const [studentRole, setStudentRole] = useState<string | null>(() =>
     getStoredStudentRole()
+  )
+  const [studentFullName, setStudentFullName] = useState<string | null>(() =>
+    getStoredStudentFullName()
+  )
+  const [studentId, setStudentId] = useState<number | null>(() =>
+    getStoredStudentId()
   )
 
   useEffect(() => {
@@ -78,13 +123,18 @@ function App() {
   }, [])
 
   const handleStaffLogin = useCallback(
-    (token: string, role: string, assignedServiceIds: number[]) => {
+    (token: string, role: string, assignedServiceIds: number[], fullName: string) => {
+      if (role !== 'staff' && role !== 'admin') {
+        return
+      }
       storeStaffToken(token)
       storeStaffRole(role)
       storeStaffAssignedServiceIds(assignedServiceIds)
+      storeStaffFullName(fullName)
       setStaffToken(token)
       setStaffRole(role)
       setStaffAssignedServiceIds(assignedServiceIds)
+      setStaffFullName(fullName)
       navigate('/staff')
     },
     [navigate]
@@ -94,17 +144,26 @@ function App() {
     clearStaffToken()
     clearStaffRole()
     clearStaffAssignedServiceIds()
+    clearStaffFullName()
     setStaffToken(null)
     setStaffRole(null)
     setStaffAssignedServiceIds([])
+    setStaffFullName(null)
   }, [])
 
   const handleStudentLogin = useCallback(
-    (token: string, role: string) => {
+    (token: string, role: string, fullName: string, userId: number) => {
+      if (role !== 'student') {
+        return
+      }
       storeStudentToken(token)
       storeStudentRole(role)
+      storeStudentFullName(fullName)
+      storeStudentId(userId)
       setStudentToken(token)
       setStudentRole(role)
+      setStudentFullName(fullName)
+      setStudentId(userId)
     },
     []
   )
@@ -132,8 +191,12 @@ function App() {
   const handleStudentLogout = useCallback(() => {
     clearStudentToken()
     clearStudentRole()
+    clearStudentFullName()
+    clearStudentId()
     setStudentToken(null)
     setStudentRole(null)
+    setStudentFullName(null)
+    setStudentId(null)
   }, [])
 
   if (route === '/staff') {
@@ -141,7 +204,7 @@ function App() {
       navigate('/')
       return null
     }
-    if (!staffToken) {
+    if (!staffToken || (staffRole !== 'staff' && staffRole !== 'admin')) {
       return <StaffLogin onLogin={handleStaffLogin} />
     }
     if (staffRole === 'admin') {
@@ -149,6 +212,7 @@ function App() {
         <AdministratorDashboard
           onStaffLogout={handleStaffLogout}
           onNavigate={navigate}
+          fullName={staffFullName ?? ''}
         />
       )
     }
@@ -157,6 +221,7 @@ function App() {
         onStaffLogout={handleStaffLogout}
         onNavigate={navigate}
         assignedServiceIds={staffAssignedServiceIds}
+        fullName={staffFullName ?? ''}
       />
     )
   }
@@ -188,6 +253,8 @@ function App() {
       <StudentDashboard
         onNavigate={navigate}
         onStudentLogout={handleStudentLogout}
+        fullName={studentFullName ?? ''}
+        studentId={studentId}
       />
     )
   }

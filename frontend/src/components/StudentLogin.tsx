@@ -1,8 +1,13 @@
 import { useState } from 'react'
-import { loginStudent, storeStudentToken } from '../api/queueApi'
+import { loginStudent } from '../api/queueApi'
 
 interface StudentLoginProps {
-  onLogin: (token: string, role: string) => void
+  onLogin: (
+    token: string,
+    role: string,
+    fullName: string,
+    userId: number
+  ) => void
   onNavigateToLanding: () => void
 }
 
@@ -21,8 +26,19 @@ export function StudentLogin({
     setIsSubmitting(true)
     try {
       const data = await loginStudent(email, password)
-      storeStudentToken(data.access_token)
-      onLogin(data.access_token, data.user.role)
+
+      if (data.user.role !== 'student') {
+        setError('This account does not have student access. Please use Staff Login.')
+        setIsSubmitting(false)
+        return
+      }
+
+      onLogin(
+        data.access_token,
+        data.user.role,
+        data.user.full_name,
+        data.user.id
+      )
     } catch (err) {
       setError(
         err instanceof Error

@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   QUEUE_POLL_INTERVAL_MS,
+  clearActiveTicket,
   createTicket,
   fetchServices,
   fetchTicket,
+  getStoredActiveTicket,
+  storeActiveTicket,
 } from '../api/queueApi'
 import type { Service, Ticket } from '../types/queue'
 
@@ -13,9 +16,9 @@ interface StudentDashboardProps {
     path: '/' | '/staff' | '/login/student' | '/register' | '/login/staff'
   ) => void
   onStudentLogout: () => void
+  fullName: string
+  studentId: number | null
 }
-
-const ACTIVE_TICKET_STORAGE_KEY = 'smartq_active_ticket'
 
 const TICKET_STATUS_LABELS: Record<string, string> = {
   waiting: 'Waiting',
@@ -32,32 +35,6 @@ function isTerminalTicketStatus(status: string): boolean {
   return status === 'completed' || status === 'cancelled'
 }
 
-function getSavedActiveTicket(): string | null {
-  try {
-    const value = window.localStorage.getItem(ACTIVE_TICKET_STORAGE_KEY)
-    const trimmed = value?.trim()
-    return trimmed ? trimmed : null
-  } catch {
-    return null
-  }
-}
-
-function saveActiveTicket(ticketNumber: string): void {
-  try {
-    window.localStorage.setItem(ACTIVE_TICKET_STORAGE_KEY, ticketNumber)
-  } catch {
-    // Ignore storage quota or restricted context errors
-  }
-}
-
-function clearSavedActiveTicket(): void {
-  try {
-    window.localStorage.removeItem(ACTIVE_TICKET_STORAGE_KEY)
-  } catch {
-    // Ignore restricted context errors
-  }
-}
-
 function isSameTicketState(left: Ticket | null, right: Ticket): boolean {
   if (!left) return false
   return (
@@ -71,6 +48,8 @@ function isSameTicketState(left: Ticket | null, right: Ticket): boolean {
 export function StudentDashboard({
   onNavigate,
   onStudentLogout,
+  fullName,
+  studentId,
 }: StudentDashboardProps) {
   const [services, setServices] = useState<Service[]>([])
   const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null)
@@ -78,7 +57,7 @@ export function StudentDashboard({
 
   const [isLoading, setIsLoading] = useState(true)
   const [isRecoveringTicket, setIsRecoveringTicket] = useState(
-    () => getSavedActiveTicket() !== null
+    () => (studentId !== null ? getStoredActiveTicket(studentId) !== null : false)
   )
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -105,14 +84,13 @@ export function StudentDashboard({
     let ignore = false
 
     async function initDashboard() {
-      const savedTicketNumber = getSavedActiveTicket()
+      const savedTicketNumber =
+        studentId !== null ? getStoredActiveTicket(studentId) : null
 
       try {
         const [servicesResult, ticketResult] = await Promise.allSettled([
           fetchServices(),
-          savedTicketNumber
-            ? fetchTicket(savedTicketNumber)
-            : Promise.resolve(null),
+          savedTicketNumber ? fetchTicket(savedTicketNumber) : Promise.resolve(null),
         ])
 
         if (ignore) return
@@ -127,14 +105,18 @@ export function StudentDashboard({
               activeTicketNumberRef.current = recoveredTicket.ticket_number
               setTicket(recoveredTicket)
               if (isTerminalTicketStatus(recoveredTicket.status)) {
-                clearSavedActiveTicket()
+                clearActiveTicket(studentId!)
               }
             }
           } else {
             const reason = ticketResult.reason
             if (handleAuthError(reason)) return
-            if (reason instanceof ApiError && reason.status === 404) {
-              clearSavedActiveTicket()
+            if (reason instanceof ApiError && reason.status === 403) {
+              clearActiveTicket(studentId!)
+              recoveryError =
+                'This saved ticket cannot be accessed by your account. You can generate a new ticket below.'
+            } else if (reason instanceof ApiError && reason.status === 404) {
+              clearActiveTicket(studentId!)
               recoveryError =
                 'Your saved ticket could not be found. You can generate a new ticket below.'
             } else {
@@ -187,7 +169,7 @@ export function StudentDashboard({
     return () => {
       ignore = true
     }
-  }, [handleAuthError])
+  }, [handleAuthError, studentId])
 
   const ticketNumber = ticket?.ticket_number ?? null
   const ticketStatus = ticket?.status ?? null
@@ -218,7 +200,7 @@ export function StudentDashboard({
         }
 
         if (isTerminalTicketStatus(latest.status)) {
-          clearSavedActiveTicket()
+          clearActiveTicket(studentId!)
         }
 
         setTicket((prev) => (isSameTicketState(prev, latest) ? prev : latest))
@@ -234,8 +216,19 @@ export function StudentDashboard({
 
         if (handleAuthError(err)) return
 
+        if (err instanceof ApiError && err.status === 403) {
+          clearActiveTicket(studentId!)
+          activeTicketNumberRef.current = null
+          lastErrorWasPollRef.current = false
+          setTicket(null)
+          setError(
+            'This saved ticket cannot be accessed by your account. You can generate a new ticket below.'
+          )
+          return
+        }
+
         if (err instanceof ApiError && err.status === 404) {
-          clearSavedActiveTicket()
+          clearActiveTicket(studentId!)
           activeTicketNumberRef.current = null
           lastErrorWasPollRef.current = false
           setTicket(null)
@@ -264,7 +257,7 @@ export function StudentDashboard({
       ignore = true
       window.clearInterval(intervalId)
     }
-  }, [ticketNumber, ticketStatus, handleAuthError])
+  }, [ticketNumber, ticketStatus, handleAuthError, studentId])
 
   const selectedService = services.find(
     (service) => service.id === selectedServiceId
@@ -321,8 +314,8 @@ export function StudentDashboard({
 
       const data = await createTicket(selectedService.id)
       activeTicketNumberRef.current = data.ticket_number
-      if (!isTerminalTicketStatus(data.status)) {
-        saveActiveTicket(data.ticket_number)
+      if (!isTerminalTicketStatus(data.status) && studentId !== null) {
+        storeActiveTicket(data.ticket_number, studentId)
       }
       setTicket(data)
     } catch (err) {
@@ -403,7 +396,7 @@ export function StudentDashboard({
             <div className="avatar">ST</div>
             <div>
               <strong>Student</strong>
-              <span>University visitor</span>
+              <span>Welcome, {fullName}</span>
             </div>
             <button
               type="button"
