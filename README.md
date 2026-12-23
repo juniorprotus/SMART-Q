@@ -1,367 +1,372 @@
-# SMART-Q — University Queue Management System
 
-**SMART-Q** is a web-based university queue management system designed to improve how students access university services and how university staff manage service queues.
+# SMART-Q
 
-The system provides a centralized platform for queue ticket submission, service management, queue monitoring, and administrative oversight. Its goal is to reduce unnecessary physical waiting, improve service organization, and make queue operations more transparent and efficient.
+**Smart University Queue Management System**
 
-Developed as a project for the **4th University of Eldoret Innovation Challenge**.
+SMART-Q is a web-based queue management system designed to improve service delivery in university environments. It aims to reduce physical queues, improve service accessibility, and provide administrators with better visibility into queue operations.
 
----
+Developed for the **4th UoE Innovation Challenge**, SMART-Q provides a centralized platform for students, service staff, and administrators to manage university service queues.
 
 ## Table of Contents
 
 - [Project Overview](#project-overview)
-- [Objectives](#objectives)
+- [Problem Statement](#problem-statement)
+- [Project Objectives](#project-objectives)
 - [Key Features](#key-features)
 - [System Architecture](#system-architecture)
 - [Technology Stack](#technology-stack)
+- [User Roles](#user-roles)
 - [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
+- [Installation and Setup](#installation-and-setup)
 - [Testing](#testing)
-- [Security and Data Protection](#security-and-data-protection)
-- [Development Status](#development-status)
 - [Project Documentation](#project-documentation)
-- [Future Development](#future-development)
+- [Development Roadmap](#development-roadmap)
+- [AI Model Evaluation](#ai-model-evaluation)
+- [Project Status](#project-status)
 - [Contributing](#contributing)
 - [License](#license)
-
----
+- [Author](#author)
 
 ## Project Overview
 
-University students frequently interact with different administrative and academic service departments. These interactions can involve long waiting periods, inefficient queue organization, and limited visibility into service availability.
+SMART-Q digitizes the process of joining, managing, and monitoring university service queues.
+
+The system enables students to obtain queue tickets digitally, staff to manage service queues, and administrators to oversee service operations through dedicated dashboards.
+
+## Problem Statement
+
+Traditional university service queues often result in:
+
+- Long waiting times.
+- Physical congestion at service offices.
+- Limited visibility into queue progress.
+- Inefficient service allocation.
+- Difficulty monitoring service performance.
+- Poor coordination between students and service personnel.
 
 SMART-Q addresses these challenges through a centralized digital queue management platform.
 
-The system provides separate interfaces for students, staff, and administrators, allowing each user category to perform its designated activities.
+## Project Objectives
 
-## Objectives
-
-SMART-Q aims to:
-
-1. Digitize university service queue management.
-2. Reduce unnecessary physical waiting and congestion.
-3. Allow students to request queue tickets electronically.
-4. Help staff manage assigned services and process queues.
-5. Provide administrators with tools for managing university services.
-6. Improve transparency and visibility of queue operations.
-7. Maintain audit records of important queue-related activities.
+- Reduce unnecessary physical queuing.
+- Improve access to university services.
+- Provide real-time queue visibility.
+- Enable efficient ticket management.
+- Improve administrative oversight.
+- Maintain auditable records of system activities.
+- Establish a foundation for future intelligent service assistance.
 
 ## Key Features
 
 ### Student Dashboard
-- View available university services.
-- Submit queue ticket requests.
-- View ticket and queue status.
-- Access relevant queue information.
-- Automatically refresh service availability and queue information.
+
+- Browse available university services.
+- Join service queues digitally.
+- Obtain queue tickets.
+- Monitor active tickets and queue progress.
+- View service availability.
+- Automatically refresh service and queue information.
 
 ### Staff Dashboard
+
 - View assigned services.
-- Monitor queue activity.
-- Manage tickets within assigned services.
-- Receive updated service assignments.
-- Refresh queue information automatically.
+- Monitor service queues.
+- Manage student tickets.
+- Update ticket lifecycle statuses.
+- Automatically refresh service assignments.
 
 ### Administrator Dashboard
+
 - Manage university services.
-- Access administrative service-management functionality.
-- Monitor and oversee service configuration.
+- Manage service availability.
+- Assign staff to services.
+- Monitor queue operations.
+- Oversee system activities.
 
-### Backend and System Features
-- REST API built with FastAPI.
-- Database persistence using SQLAlchemy and SQLite.
-- Authentication and role-based access functionality.
-- Authentication endpoint rate limiting.
-- Ticket lifecycle audit logging.
-- Backend validation of service availability during ticket creation.
+### Core System Features
 
----
+- Role-based access control.
+- JWT-based authentication.
+- Queue ticket lifecycle management.
+- Automated queue updates.
+- Audit logging.
+- Authentication rate limiting.
+- Service availability validation.
+- Responsive web interface.
 
 ## System Architecture
 
-SMART-Q uses a client-server architecture.
+SMART-Q follows a client-server architecture with a RESTful backend API.
 
-| Component | Responsibility |
-|---|---|
-| Frontend | User interfaces and client-side interactions |
-| Backend | API endpoints, business logic, validation and authentication |
-| Database | Persistent storage of application data |
-| REST API | Communication between frontend and backend |
+```text
+Students / Staff / Administrators
+               |
+               v
+       React Frontend
+               |
+               v
+       FastAPI Backend
+               |
+               v
+     SQLAlchemy ORM
+               |
+               v
+       SQLite Database
+```
 
-The frontend communicates with the backend through HTTP API requests. The backend processes requests, applies validation and business rules, and interacts with the database.
+The frontend provides role-specific interfaces, while the backend handles business logic, authentication, service management, queue processing, and database operations.
 
 ## Technology Stack
 
-| Layer | Technologies |
+| Component | Technology |
 |---|---|
-| Frontend | React, TypeScript, Vite |
-| Backend | Python, FastAPI |
-| ORM | SQLAlchemy |
+| Frontend | React |
+| Frontend Language | TypeScript |
+| Build Tool | Vite |
+| Backend | FastAPI |
+| Backend Language | Python |
 | Database | SQLite |
-| Styling | CSS |
-| Testing | Pytest, TypeScript compiler, frontend build tools |
-| Version Control | Git and GitHub |
+| ORM | SQLAlchemy |
+| Authentication | JWT |
+| Backend Testing | Pytest |
+| Version Control | Git |
+| Repository Hosting | GitHub |
 
----
+## User Roles
+
+| Role | Responsibilities |
+|---|---|
+| Student | Join queues and monitor tickets |
+| Staff | Manage assigned service queues |
+| Administrator | Manage services, assignments, and system operations |
 
 ## Project Structure
 
-The repository is organized into the following main directories:
-
 ```text
 SMART-Q/
-│
 ├── backend/
 │   ├── app/
-│   │   ├── main.py
-│   │   ├── database.py
-│   │   ├── schemas.py
-│   │   ├── rate_limit.py
 │   │   ├── routers/
-│   │   └── services/
-│   │
+│   │   ├── services/
+│   │   ├── database.py
+│   │   ├── main.py
+│   │   ├── rate_limit.py
+│   │   └── schemas.py
 │   └── tests/
-│
 ├── frontend/
-│   ├── src/
-│   │   ├── api/
-│   │   ├── components/
-│   │   └── types/
-│   │
-│   └── package.json
-│
+│   └── src/
+│       ├── api/
+│       ├── components/
+│       └── types/
 ├── docs/
 │   ├── 01_Project_Concept_Note.md
 │   ├── 02_Product_Requirements_Document.md
 │   ├── 03_Master_Development_Roadmap.md
 │   ├── 04_Outstanding_Issues_Register.md
 │   └── 05_Specialist_Security_Review_Handoff.md
-│
 └── README.md
 ```
 
----
-
-## Getting Started
+## Installation and Setup
 
 ### Prerequisites
 
-Ensure that the following software is installed:
+- Python 3.12
+- Node.js and npm
+- Git
 
-- Python 3.12 or compatible version.
-- Node.js and npm.
-- Git.
-
-### 1. Clone the repository
+### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/juniorprotus/SMART-Q.git
 cd SMART-Q
 ```
 
-### 2. Set up the backend
+### 2. Set Up the Backend
 
-Open a terminal in the project directory:
+Navigate to the backend directory:
 
-```powershell
+```bash
 cd backend
 ```
 
 Create a Python virtual environment:
 
-```powershell
+```bash
 python -m venv .venv
 ```
 
-Activate it:
+Activate the virtual environment on Windows PowerShell:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 ```
 
-Install the backend dependencies using the repository's dependency file:
+Install the backend dependencies using the repository's dependency configuration.
 
-```powershell
-pip install -r requirements.txt
-```
+Start the backend using the project's configured FastAPI entry point.
 
-Start the FastAPI development server:
+### 3. Set Up the Frontend
 
-```powershell
-uvicorn app.main:app --reload
-```
+Open a separate terminal from the repository root:
 
-The backend should be available at:
-
-```text
-http://127.0.0.1:8000
-```
-
-FastAPI interactive API documentation is normally available at:
-
-```text
-http://127.0.0.1:8000/docs
-```
-
-### 3. Set up the frontend
-
-Open another terminal:
-
-```powershell
+```bash
 cd frontend
-```
-
-Install dependencies:
-
-```powershell
 npm install
-```
-
-Start the development server:
-
-```powershell
 npm run dev
 ```
 
-Vite normally makes the frontend available at:
+Open the local development URL displayed in the terminal.
 
-```text
-http://localhost:5173
-```
+### 4. Configuration
 
-**Note:** Confirm the dependency file names, required environment variables, and configured frontend API URL against the current repository before following these instructions. The backend and frontend must both be running for the application to operate correctly.
+Configure the required environment variables before starting the application.
 
----
+Do not commit environment files, database files, credentials, or private configuration to version control.
 
 ## Testing
 
-SMART-Q includes backend automated tests and frontend build checks.
+SMART-Q includes automated backend regression tests and frontend build validation.
 
-### Backend tests
+### Backend Tests
 
-From the backend directory, activate the virtual environment and run:
+Run from the backend directory:
 
-```powershell
-pytest
+```bash
+python -m pytest
 ```
 
-### Frontend checks
+### Frontend Validation
 
-From the frontend directory:
+Run from the frontend directory:
 
-```powershell
-npx tsc -b
+```bash
 npm run build
 ```
 
-The development team has previously verified:
+For lint validation:
 
-- 259 backend tests passing.
-- Authentication and rate-limiting regression tests.
-- Frontend TypeScript compilation.
-- Frontend production build.
-- Browser-based verification of selected dashboard functionality.
+```bash
+npm run lint
+```
 
-These results represent the development checkpoint and may change as the project evolves.
+### Latest Verified Test Results
 
----
-
-## Security and Data Protection
-
-Security is an important consideration in SMART-Q.
-
-Implemented security-related functionality includes:
-
-- Authentication and role-based access functionality.
-- Rate limiting on login and registration endpoints.
-- Backend validation of service availability.
-- Audit logging for important ticket lifecycle activities.
-
-Two authentication/session-management issues remain open and require specialist review:
-
-| Issue | Description | Status |
-|---|---|---|
-| ISSUE-001 | Cross-tab authentication and session management | Awaiting specialist review |
-| ISSUE-003 | JWT token revocation during logout | Awaiting specialist review |
-
-These issues are documented in the outstanding issues register and specialist security review handoff.
-
-**Important:** SMART-Q is an ongoing academic development project. It should not be considered production-ready until outstanding security concerns have been reviewed and appropriately addressed.
-
-Do not commit credentials, environment files, private keys, database files containing personal information, or real student records to the repository.
-
----
-
-## Development Status
-
-SMART-Q is under active development.
-
-The following development activities have been completed or implemented:
-
-- Core student, staff, and administrator dashboard functionality.
-- Queue ticket management functionality.
-- Administrative service management.
-- Ticket lifecycle audit logging.
-- Student service availability refresh.
-- Staff service assignment refresh.
-- Authentication endpoint rate limiting.
-- Local AI model evaluation and comparative benchmarking.
-
-### Outstanding work
-
-- Specialist review of cross-tab authentication and session management.
-- Specialist review of JWT token revocation during logout.
-- Completion of the remaining Phase 4.4 security hardening requirements.
-- Development of the university-verified knowledge base under Phase 4.5.1.
-
----
+| Validation | Result |
+|---|---|
+| Backend automated tests | 259 passed |
+| Authentication tests | 22 passed |
+| Frontend production build | Passed |
+| Staff assignment refresh | Passed |
+| Student service refresh | Passed |
+| Authentication rate limiting | Tested |
 
 ## Project Documentation
 
-Additional project documentation is available in the [`docs/`](docs/) directory.
+Detailed project documentation is available in the [`docs/`](./docs/) directory.
 
-| Document | Description |
+| Document | Purpose |
 |---|---|
-| [Project Concept Note](docs/01_Project_Concept_Note.md) | Project background, problem statement and objectives |
-| [Product Requirements Document](docs/02_Product_Requirements_Document.md) | Functional and non-functional requirements |
-| [Master Development Roadmap](docs/03_Master_Development_Roadmap.md) | Development phases, milestones and implementation progress |
-| [Outstanding Issues Register](docs/04_Outstanding_Issues_Register.md) | Documented issues and their current status |
-| [Specialist Security Review Handoff](docs/05_Specialist_Security_Review_Handoff.md) | Technical information prepared for security review |
+| [Project Concept Note](./docs/01_Project_Concept_Note.md) | Project vision and justification |
+| [Product Requirements Document](./docs/02_Product_Requirements_Document.md) | Functional and product requirements |
+| [Master Development Roadmap](./docs/03_Master_Development_Roadmap.md) | Development phases and progress |
+| [Outstanding Issues Register](./docs/04_Outstanding_Issues_Register.md) | Known issues and resolution status |
+| [Specialist Security Review Handoff](./docs/05_Specialist_Security_Review_Handoff.md) | Specialist review requirements |
 
----
+## Development Roadmap
 
-## Future Development
+| Phase | Status |
+|---|---|
+| Core backend development | Implemented |
+| Frontend dashboard development | Implemented |
+| Queue management | Implemented |
+| Administrative management | Implemented |
+| Audit logging | Implemented |
+| System hardening | In progress |
+| Specialist security review | Pending |
+| University-verified knowledge base | Blocked pending hardening |
+| Local AI model evaluation | Completed |
+| Production AI integration | Not approved |
 
-Planned development activities include:
+## AI Model Evaluation
 
-- Completing outstanding authentication and session-management security reviews.
-- Completing the remaining security hardening requirements.
-- Developing a university-verified knowledge base.
-- Evaluating appropriate AI-assisted student support capabilities.
-- Improving system reliability, usability, and operational readiness.
+SMART-Q has undergone a separate evaluation of locally hosted language models to assess their suitability for future intelligent service assistance.
 
-AI model benchmarking has been conducted separately. No production AI integration is currently approved.
+Models evaluated include:
 
----
+- Llama 3.2 3B
+- Mistral 7B
+- Phi 3.5
+
+The evaluation considered:
+
+- Factual accuracy.
+- Grounding in supplied information.
+- Response completeness.
+- Missing-data handling.
+- Privacy compliance.
+- Language quality.
+- Response latency.
+
+Llama 3.2 3B emerged as the preferred candidate for further consideration, with Mistral 7B as an alternative.
+
+The evaluation identified privacy limitations that must be addressed through application-level controls before production integration.
+
+AI functionality is not currently approved for production integration.
+
+## Project Status
+
+<badge color="warning">Under active development</badge>
+
+SMART-Q has a functional core queue management system and is currently undergoing further hardening and validation.
+
+### Completed Improvements
+
+- Staff assignment refresh.
+- Student service availability refresh.
+- Ticket lifecycle audit logging.
+- Authentication rate limiting.
+- Local AI model benchmarking.
+
+### Outstanding Work
+
+- Specialist review of cross-tab authentication and session management.
+- Specialist review of token revocation during logout.
+- Completion of the system hardening phase.
+- University-verified knowledge base development.
+- Future production readiness assessment.
+
+The system should not be considered production-ready until outstanding deployment blockers have been resolved.
 
 ## Contributing
 
-SMART-Q is an academic software development project.
+Contributions, technical reviews, and constructive feedback are welcome.
 
-Contributions, technical feedback, testing, and recommendations are welcome, particularly in areas involving usability, software quality, accessibility, and system reliability.
+Before contributing:
 
-Any proposed changes should preserve existing functionality and follow the project's documented development and security review requirements.
+1. Review the project documentation.
+2. Review the outstanding issues register.
+3. Create a separate development branch.
+4. Follow the existing project structure and coding conventions.
+5. Validate changes using the relevant tests.
+6. Submit changes through a pull request.
 
----
+Authentication and session-management changes require appropriate specialist review.
 
 ## License
 
-No open-source license has currently been specified for this repository. All rights and permissions remain with the project owner unless a license is added.
+A project license has not yet been specified.
+
+## Author
+
+**Protus Junior Onyango**
+
+Diploma in Information Technology
+
+University of Eldoret
+
+Developed for the 4th UoE Innovation Challenge.
 
 ---
 
-**Project:** SMART-Q — University Queue Management System  
-**Institution:** University of Eldoret  
-**Project:** 4th UoE Innovation Challenge  
-**Repository:** https://github.com/juniorprotus/SMART-Q.git
+**Repository:** [SMART-Q on GitHub](https://github.com/juniorprotus/SMART-Q)
