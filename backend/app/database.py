@@ -1,8 +1,10 @@
 
+from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-DATABASE_URL = "sqlite:///./smartq.db"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+DATABASE_URL = f"sqlite:///{BACKEND_DIR / 'smartq.db'}"
 
 engine = create_engine(
     DATABASE_URL,

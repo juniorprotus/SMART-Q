@@ -1191,8 +1191,544 @@
   border-top: 1px solid #e6ebf2;
 }
 
-.account-type-notes p {
-  color: #8a96a9;
+/* ── Ticket cards: active & recent ── */
+.active-tickets-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.ticket-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  background: #fff;
+  border: 1px solid #e6ebf2;
+  border-radius: 12px;
+  min-height: auto;
+}
+
+.ticket-card.terminal {
+  border-color: #eef1f5;
+  background: #fafbfd;
+}
+
+.ticket-card.selected-service {
+  border: 1px solid #11a9c5;
+  box-shadow: 0 0 0 2px #11a9c51a;
+}
+
+/* Ticket number on its own line — never beside the badge */
+.ticket-number {
+  font-size: 18px;
+  font-weight: 800;
+  color: #087e99;
+  letter-spacing: -0.5px;
+  white-space: normal;
+  line-height: 1.2;
+}
+
+/* Status badge stands alone, not squeezed beside the number */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  white-space: normal;
+  flex-shrink: 0;
+}
+
+.status-waiting {
+  background: #e8f4fb;
+  color: #0c6f94;
+}
+
+.status-serving {
+  background: #d9f5eb;
+  color: #0f7653;
+}
+
+.status-completed {
+  background: #e9eef5;
+  color: #36475e;
+}
+
+.status-cancelled {
+  background: #fdecec;
+  color: #9f2626;
+}
+
+/* Ticket info rows: label + value, clearly separated */
+.ticket-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ticket-info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ticket-info-label {
+  color: #8290a4;
   font-size: 11px;
-  line-height: 1.5;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ticket-info-value {
+  color: #34445d;
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Service action button below ticket info — full width, readable */
+.return-ticket-button {
+  margin-top: 4px;
+  width: 100%;
+  border: 1px solid #12b7d3;
+  background: #fff;
+  color: #078aa5;
+  border-radius: 7px;
+  padding: 10px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: 0.2s;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.return-ticket-button:hover {
+  background: #e8f7fa;
+}
+
+/* ── Recent tickets: compact vertical hierarchy ── */
+.ticket-history {
+  margin-top: 22px;
+}
+
+.ticket-history h3 {
+  font-size: 16px;
+  color: #192840;
+  margin: 0 0 10px;
+  letter-spacing: -0.4px;
+}
+
+.ticket-history-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* ── Service selection ── */
+.service-card.has-active-ticket {
+  border-color: #54c8d9;
+  background: #eefbfd;
+}
+
+.service-card.has-active-ticket .service-active-badge {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #11a9c5;
+  color: #fff;
+  font-size: 8px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+
+/* ── Loading & empty states ── */
+.empty-state {
+  color: #8a96a9;
+  font-size: 12px;
+  margin-top: 10px;
+  text-align: center;
+}
+
+/* ── General spacing & typography consistency ── */
+.services-section {
+  margin-top: 8px;
+}
+
+.queue-panel {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.service-card.has-active-ticket {
+  border-color: #54c8d9;
+  background: #eefbfd;
+}
+
+.service-card.has-active-ticket .service-active-badge {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #11a9c5;
+  color: #fff;
+  font-size: 8px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+
+/* ── Loading & empty states ── */
+.empty-state {
+  color: #8a96a9;
+  font-size: 12px;
+  margin-top: 10px;
+  text-align: center;
+}
+
+/* ── Responsive: Desktop 1440px+ (default grid) ── */
+/* Base styles above already target desktop: 2-col service grid, sidebar fixed */
+
+/* ── Responsive: Laptop 1024px–1439px ── */
+@media (max-width: 1439px) {
+  .app-shell {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+
+  .sidebar {
+    width: 240px;
+  }
+
+  .service-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .main-content {
+    padding: 28px 32px 20px;
+  }
+}
+
+/* ── Responsive: Tablet 768px–1023px ── */
+@media (max-width: 1023px) {
+  .app-shell {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .sidebar {
+    width: 220px;
+    padding: 22px 16px 20px;
+  }
+
+  .service-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .main-content {
+    padding: 24px 24px 20px;
+  }
+
+  .ticket-card {
+    gap: 10px;
+    padding: 16px;
+    min-height: auto;
+  }
+
+  .ticket-card .ticket-number {
+    font-size: 16px;
+  }
+
+  .ticket-card .ticket-info-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .ticket-card .ticket-info-label {
+    white-space: normal;
+  }
+
+  .ticket-card .ticket-info-value {
+    white-space: normal;
+    text-overflow: clip;
+  }
+
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin: 16px 0 24px;
+  }
+
+  .stat-card {
+    padding: 14px 16px;
+  }
+}
+
+/* ── Responsive: Mobile 320px–767px ── */
+@media (max-width: 767px) {
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .sidebar {
+    position: relative;
+    top: auto;
+    left: auto;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    max-height: 40vh;
+    max-height: 40dvh;
+    flex-shrink: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 14px 16px;
+  }
+
+  .brand {
+    margin-bottom: 14px;
+  }
+
+  .nav-label,
+  .sidebar-bottom {
+    display: none;
+  }
+
+  .navigation {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    overflow-x: hidden;
+  }
+
+  .navigation ~ .navigation {
+    margin-top: 6px;
+  }
+
+  .nav-item {
+    white-space: nowrap;
+    padding: 9px 11px;
+    font-size: 11px;
+  }
+
+  .main-content {
+    grid-column: auto;
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 18px 16px 22px;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+
+  .topbar h1 {
+    font-size: 21px;
+  }
+
+  .welcome-banner {
+    padding: 24px 20px;
+    min-height: 220px;
+    flex-direction: column;
+    gap: 20px;
+    text-align: center;
+  }
+
+  .welcome-copy {
+    max-width: none;
+  }
+
+  .welcome-copy p {
+    max-width: none;
+  }
+
+  .banner-graphic {
+    display: none;
+  }
+
+  .stats-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    margin: 16px 0 20px;
+  }
+
+  .stat-card {
+    padding: 12px 12px;
+  }
+
+  .stat-card strong {
+    font-size: 20px;
+  }
+
+  .stat-label,
+  .stat-note {
+    font-size: 9px;
+  }
+
+  .service-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .service-card {
+    padding: 15px;
+  }
+
+  .section-heading {
+    align-items: start;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .section-heading h2,
+  .queue-info h2 {
+    font-size: 18px;
+  }
+
+  .demo-label {
+    font-size: 8px;
+    white-space: nowrap;
+  }
+
+  .queue-panel {
+    padding: 18px;
+    gap: 16px;
+  }
+
+  .ticket-card {
+    gap: 10px;
+    padding: 16px;
+    min-height: auto;
+  }
+
+  .ticket-card .ticket-number {
+    font-size: 16px;
+  }
+
+  .ticket-card .ticket-info-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .ticket-card .ticket-info-label {
+    white-space: normal;
+  }
+
+  .ticket-card .ticket-info-value {
+    white-space: normal;
+    text-overflow: clip;
+  }
+
+  .ticket-card-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .ticket-history {
+    margin-top: 18px;
+  }
+
+  .ticket-history-list {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .active-tickets-list {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .queue-action {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .wait-estimate span,
+  .wait-estimate strong {
+    text-align: center;
+  }
+
+  .join-button {
+    width: 100%;
+    padding: 14px;
+    font-size: 12px;
+  }
+
+  .return-ticket-button {
+    width: 100%;
+    padding: 10px 14px;
+    font-size: 11px;
+  }
+
+  .error-message {
+    font-size: 11px;
+    padding: 12px 14px;
+  }
+
+  .main-footer {
+    flex-direction: column;
+    gap: 8px;
+    text-align: center;
+    font-size: 8px;
+  }
+
+  /* Ensure no horizontal overflow on mobile */
+  .app-shell,
+  .main-content,
+  .sidebar,
+  .service-grid,
+  .ticket-card,
+  .ticket-history-list,
+  .queue-panel {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
+}
+
+/* ── Prevent horizontal overflow globally ── */
+html, body {
+  overflow-x: hidden;
+}
+
+#root {
+  overflow-x: hidden;
+}
+
+/* Ensure app-shell never causes horizontal scroll */
+.app-shell {
+  min-width: 0;
+}
+
+/* ── Restoration loading state ── */
+.is-restoring-overlay {
+  opacity: 0.6;
+  pointer-events: none;
 }

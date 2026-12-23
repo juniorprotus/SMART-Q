@@ -124,7 +124,9 @@ export function AdministratorDashboard({
         {activeSection === 'assignments' && (
           <ServiceAssignments onStaffLogout={onStaffLogout} />
         )}
-        {activeSection === 'services' && <ServicesView />}
+        {activeSection === 'services' && (
+          <ServicesView onStaffLogout={onStaffLogout} />
+        )}
       </main>
     </div>
   )

@@ -21,6 +21,14 @@ AUDIT_ACTION_ADMIN_CREATED = "admin.created"
 AUDIT_ACTION_ADMIN_ACTIVATED = "admin.activated"
 AUDIT_ACTION_ADMIN_DEACTIVATED = "admin.deactivated"
 AUDIT_ACTION_ADMIN_ROLE_CHANGED = "admin.role_changed"
+AUDIT_ACTION_SERVICE_CREATE = "service.create"
+AUDIT_ACTION_SERVICE_UPDATE = "service.update"
+AUDIT_ACTION_SERVICE_ACTIVATE = "service.activate"
+AUDIT_ACTION_SERVICE_DEACTIVATE = "service.deactivate"
+AUDIT_ACTION_TICKET_CREATE = "ticket.create"
+AUDIT_ACTION_TICKET_CALL_NEXT = "ticket.call_next"
+AUDIT_ACTION_TICKET_COMPLETE = "ticket.complete"
+AUDIT_ACTION_TICKET_CANCEL = "ticket.cancel"
 
 
 def _normalize_key(key: str) -> str:

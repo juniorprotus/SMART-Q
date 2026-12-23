@@ -21,6 +21,7 @@ from app.config import get_settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app, ensure_queue_indexes, transition_ticket_status  # noqa: E402
 from app.models import (  # noqa: E402
+    AuditLog,
     QueueTicket,
     Service,
     StaffServiceAssignment,
@@ -29,6 +30,13 @@ from app.models import (  # noqa: E402
     UserRole,
 )
 from app.security import create_access_token, hash_password  # noqa: E402
+from app.services.audit import (  # noqa: E402
+    AUDIT_ACTION_TICKET_CALL_NEXT,
+    AUDIT_ACTION_TICKET_CANCEL,
+    AUDIT_ACTION_TICKET_COMPLETE,
+    AUDIT_ACTION_TICKET_CREATE,
+    log_action,
+)
 
 
 class ASGITestClient:
@@ -458,7 +466,7 @@ class StaffQueueManagementTests(unittest.TestCase):
         )
         _, t2 = self.client.post(
             "/api/tickets",
-            {"service_id": self.exam_service.id},
+            {"service_id": self.finance_service.id},
             headers=self.student_headers,
         )
 
@@ -506,7 +514,7 @@ class StaffQueueManagementTests(unittest.TestCase):
         )
         self.assertEqual(code, 409)
 
-        # Cancel waiting ticket t2.
+        # Cancel waiting ticket t2 (different service).
         code, cancelled_t2 = self.client.patch(
             f"/api/tickets/{t2['ticket_number']}/cancel",
             headers=self.staff_headers,
@@ -669,18 +677,9 @@ class StaffQueueManagementTests(unittest.TestCase):
             temp_dir.cleanup()
 
     def test_queue_position_and_wait_recalculation_and_isolation(self):
-        # Create 3 tickets for Exam Office (5 min avg) and 1 for Finance Office (7 min avg).
+        # Create one ticket for Exam Office (5 min avg) and one for Finance
+        # Office (7 min avg). Different services are isolated.
         _, t1 = self.client.post(
-            "/api/tickets",
-            {"service_id": self.exam_service.id},
-            headers=self.student_headers,
-        )
-        _, t2 = self.client.post(
-            "/api/tickets",
-            {"service_id": self.exam_service.id},
-            headers=self.student_headers,
-        )
-        _, t3 = self.client.post(
             "/api/tickets",
             {"service_id": self.exam_service.id},
             headers=self.student_headers,
@@ -692,11 +691,17 @@ class StaffQueueManagementTests(unittest.TestCase):
         )
 
         self.assertEqual((t1["queue_position"], t1["estimated_wait_minutes"]), (1, 0))
-        self.assertEqual((t2["queue_position"], t2["estimated_wait_minutes"]), (2, 5))
-        self.assertEqual((t3["queue_position"], t3["estimated_wait_minutes"]), (3, 10))
         self.assertEqual((f1["queue_position"], f1["estimated_wait_minutes"]), (1, 0))
 
-        # Call next on Exam Office: t1 -> serving; t2, t3 remain behind serving ticket.
+        # A duplicate active ticket for the same service is rejected.
+        code, _ = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(code, 409)
+
+        # Call next on Exam Office: t1 -> serving.
         self.client.post(
             f"/api/services/{self.exam_service.id}/call-next",
             headers=self.staff_headers,
@@ -704,31 +709,13 @@ class StaffQueueManagementTests(unittest.TestCase):
         _, t1_now = self.client.get(
             f"/api/tickets/{t1['ticket_number']}", headers=self.student_headers
         )
-        _, t2_now = self.client.get(
-            f"/api/tickets/{t2['ticket_number']}", headers=self.student_headers
-        )
-        _, t3_now = self.client.get(
-            f"/api/tickets/{t3['ticket_number']}", headers=self.student_headers
+        _, f1_now = self.client.get(
+            f"/api/tickets/{f1['ticket_number']}", headers=self.student_headers
         )
         self.assertEqual((t1_now["queue_position"], t1_now["estimated_wait_minutes"]), (1, 0))
-        self.assertEqual((t2_now["queue_position"], t2_now["estimated_wait_minutes"]), (2, 5))
-        self.assertEqual((t3_now["queue_position"], t3_now["estimated_wait_minutes"]), (3, 10))
+        self.assertEqual((f1_now["queue_position"], f1_now["estimated_wait_minutes"]), (1, 0))
 
-        # Cancel t2 -> t3 moves up behind t1.
-        self.client.patch(
-            f"/api/tickets/{t2['ticket_number']}/cancel",
-            headers=self.staff_headers,
-        )
-        _, t2_now = self.client.get(
-            f"/api/tickets/{t2['ticket_number']}", headers=self.student_headers
-        )
-        _, t3_now = self.client.get(
-            f"/api/tickets/{t3['ticket_number']}", headers=self.student_headers
-        )
-        self.assertEqual((t2_now["queue_position"], t2_now["estimated_wait_minutes"]), (0, 0))
-        self.assertEqual((t3_now["queue_position"], t3_now["estimated_wait_minutes"]), (2, 5))
-
-        # Complete t1 -> t3 moves to position 1, wait 0.
+        # Complete t1 -> position 0, wait 0.
         self.client.patch(
             f"/api/tickets/{t1['ticket_number']}/complete",
             headers=self.staff_headers,
@@ -736,17 +723,452 @@ class StaffQueueManagementTests(unittest.TestCase):
         _, t1_now = self.client.get(
             f"/api/tickets/{t1['ticket_number']}", headers=self.student_headers
         )
-        _, t3_now = self.client.get(
-            f"/api/tickets/{t3['ticket_number']}", headers=self.student_headers
-        )
-        self.assertEqual((t1_now["queue_position"], t1_now["estimated_wait_minutes"]), (0, 0))
-        self.assertEqual((t3_now["queue_position"], t3_now["estimated_wait_minutes"]), (1, 0))
-
-        # Finance queue remained completely isolated.
         _, f1_now = self.client.get(
             f"/api/tickets/{f1['ticket_number']}", headers=self.student_headers
         )
+        self.assertEqual((t1_now["queue_position"], t1_now["estimated_wait_minutes"]), (0, 0))
         self.assertEqual((f1_now["queue_position"], f1_now["estimated_wait_minutes"]), (1, 0))
+
+        # A new ticket for the same service is allowed after completion.
+        _, t2 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual((t2["queue_position"], t2["estimated_wait_minutes"]), (1, 0))
+
+        # Finance queue remained completely isolated throughout.
+        _, f1_final = self.client.get(
+            f"/api/tickets/{f1['ticket_number']}", headers=self.student_headers
+        )
+        self.assertEqual((f1_final["queue_position"], f1_final["estimated_wait_minutes"]), (1, 0))
+
+    def test_duplicate_active_ticket_same_service_rejected(self):
+        _, t1 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(t1["status"], "waiting")
+
+        # A second active ticket for the same student and service is rejected.
+        code, _ = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(code, 409)
+
+    def test_active_tickets_across_different_services(self):
+        _, exam_ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        _, finance_ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.finance_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(exam_ticket["status"], "waiting")
+        self.assertEqual(finance_ticket["status"], "waiting")
+        self.assertNotEqual(exam_ticket["ticket_number"], finance_ticket["ticket_number"])
+
+    def test_new_ticket_after_completion(self):
+        _, t1 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+
+        # Staff completes the ticket.
+        code, _ = self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+        code, _ = self.client.patch(
+            f"/api/tickets/{t1['ticket_number']}/complete",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+
+        # A new ticket for the same service is allowed after completion.
+        _, t2 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(t2["status"], "waiting")
+        self.assertNotEqual(t1["ticket_number"], t2["ticket_number"])
+
+    def test_new_ticket_after_cancellation(self):
+        _, t1 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+
+        # Staff cancels the waiting ticket.
+        code, _ = self.client.patch(
+            f"/api/tickets/{t1['ticket_number']}/cancel",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+
+        # A new ticket for the same service is allowed after cancellation.
+        _, t2 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(t2["status"], "waiting")
+        self.assertNotEqual(t1["ticket_number"], t2["ticket_number"])
+
+    def test_student_ticket_retrieval_via_my_tickets(self):
+        _, t1 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        _, t2 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.finance_service.id},
+            headers=self.student_headers,
+        )
+
+        code, my_tickets = self.client.get(
+            "/api/tickets/my", headers=self.student_headers
+        )
+        self.assertEqual(code, 200)
+        ticket_numbers = {t["ticket_number"] for t in my_tickets}
+        self.assertIn(t1["ticket_number"], ticket_numbers)
+        self.assertIn(t2["ticket_number"], ticket_numbers)
+        self.assertEqual(len(my_tickets), 2)
+
+    def test_existing_ticket_retrievable_after_service_deactivation(self):
+        _, t1 = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+
+        # Deactivate the service directly in the database.
+        with self.TestingSessionLocal() as db:
+            service = db.get(Service, self.exam_service.id)
+            service.is_active = False
+            db.commit()
+
+        # New tickets for the deactivated service are rejected.
+        code, _ = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(code, 404)
+
+        # The existing ticket remains visible and fetchable.
+        code, fetched = self.client.get(
+            f"/api/tickets/{t1['ticket_number']}", headers=self.student_headers
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(fetched["ticket_number"], t1["ticket_number"])
+        self.assertEqual(fetched["status"], "waiting")
+
+
+class TicketLifecycleAuditTests(StaffQueueManagementTests):
+    """End-to-end audit logging for ticket lifecycle operations."""
+
+    def _audit_records(self, action):
+        with self.TestingSessionLocal() as db:
+            return db.scalars(
+                select(AuditLog).where(AuditLog.action == action)
+            ).all()
+
+    def _audit_count(self, action):
+        return len(self._audit_records(action))
+
+    def test_ticket_creation_audit_record(self):
+        code, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(code, 201)
+        records = self._audit_records(AUDIT_ACTION_TICKET_CREATE)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.actor_id, self.student_user.id)
+        self.assertIsNone(record.target_user_id)
+        detail = json.loads(record.detail)
+        self.assertEqual(detail["ticket_number"], ticket["ticket_number"])
+        self.assertEqual(detail["service_id"], self.exam_service.id)
+        self.assertEqual(detail["service_name"], self.exam_service.name)
+
+    def test_call_next_audit_record(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        code, _ = self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+        records = self._audit_records(AUDIT_ACTION_TICKET_CALL_NEXT)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.actor_id, self.staff_user.id)
+        self.assertEqual(record.target_user_id, self.student_user.id)
+        detail = json.loads(record.detail)
+        self.assertEqual(detail["ticket_number"], ticket["ticket_number"])
+        self.assertEqual(detail["service_id"], self.exam_service.id)
+        self.assertEqual(detail["previous_status"], "waiting")
+        self.assertEqual(detail["new_status"], "serving")
+
+    def test_complete_audit_record(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        code, _ = self.client.patch(
+            f"/api/tickets/{ticket['ticket_number']}/complete",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+        records = self._audit_records(AUDIT_ACTION_TICKET_COMPLETE)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.actor_id, self.staff_user.id)
+        self.assertEqual(record.target_user_id, self.student_user.id)
+        detail = json.loads(record.detail)
+        self.assertEqual(detail["ticket_number"], ticket["ticket_number"])
+        self.assertEqual(detail["service_id"], self.exam_service.id)
+        self.assertEqual(detail["previous_status"], "serving")
+        self.assertEqual(detail["new_status"], "completed")
+
+    def test_cancel_audit_record(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        code, _ = self.client.patch(
+            f"/api/tickets/{ticket['ticket_number']}/cancel",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+        records = self._audit_records(AUDIT_ACTION_TICKET_CANCEL)
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record.actor_id, self.staff_user.id)
+        self.assertEqual(record.target_user_id, self.student_user.id)
+        detail = json.loads(record.detail)
+        self.assertEqual(detail["ticket_number"], ticket["ticket_number"])
+        self.assertEqual(detail["service_id"], self.exam_service.id)
+        self.assertEqual(detail["previous_status"], "waiting")
+        self.assertEqual(detail["new_status"], "cancelled")
+
+    def test_audit_actor_and_target_ids(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        self.client.patch(
+            f"/api/tickets/{ticket['ticket_number']}/complete",
+            headers=self.staff_headers,
+        )
+        with self.TestingSessionLocal() as db:
+            create_row = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == AUDIT_ACTION_TICKET_CREATE
+                )
+            )
+            complete_row = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == AUDIT_ACTION_TICKET_COMPLETE
+                )
+            )
+        self.assertEqual(create_row.actor_id, self.student_user.id)
+        self.assertIsNone(create_row.target_user_id)
+        self.assertEqual(complete_row.actor_id, self.staff_user.id)
+        self.assertEqual(complete_row.target_user_id, self.student_user.id)
+
+    def test_audit_detail_contains_ticket_and_service_info(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        with self.TestingSessionLocal() as db:
+            row = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == AUDIT_ACTION_TICKET_CALL_NEXT
+                )
+            )
+        detail = json.loads(row.detail)
+        self.assertEqual(detail["ticket_number"], ticket["ticket_number"])
+        self.assertEqual(detail["service_id"], self.exam_service.id)
+
+    def test_audit_previous_and_new_statuses(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        code, _ = self.client.patch(
+            f"/api/tickets/{ticket['ticket_number']}/complete",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+        with self.TestingSessionLocal() as db:
+            call_row = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == AUDIT_ACTION_TICKET_CALL_NEXT
+                )
+            )
+            complete_row = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == AUDIT_ACTION_TICKET_COMPLETE
+                )
+            )
+        self.assertEqual(json.loads(call_row.detail)["previous_status"], "waiting")
+        self.assertEqual(json.loads(call_row.detail)["new_status"], "serving")
+        self.assertEqual(
+            json.loads(complete_row.detail)["previous_status"], "serving"
+        )
+        self.assertEqual(
+            json.loads(complete_row.detail)["new_status"], "completed"
+        )
+
+    def test_failed_operation_generates_no_audit_record(self):
+        before_create = self._audit_count(AUDIT_ACTION_TICKET_CREATE)
+        # Inactive service -> 404, no ticket, no audit.
+        code, _ = self.client.post(
+            "/api/tickets",
+            {"service_id": self.inactive_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(code, 404)
+        self.assertEqual(
+            self._audit_count(AUDIT_ACTION_TICKET_CREATE), before_create
+        )
+
+    def test_duplicate_ticket_creation_no_additional_audit(self):
+        _, _ = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        after_first = self._audit_count(AUDIT_ACTION_TICKET_CREATE)
+        # Duplicate active ticket for same service -> 409, no new audit.
+        code, _ = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(
+            self._audit_count(AUDIT_ACTION_TICKET_CREATE), after_first
+        )
+
+    def test_invalid_transition_generates_no_audit_record(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        before_call = self._audit_count(AUDIT_ACTION_TICKET_CALL_NEXT)
+        # Complete a waiting ticket directly (invalid) -> 409, no audit.
+        code, _ = self.client.patch(
+            f"/api/tickets/{ticket['ticket_number']}/complete",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 409)
+        self.assertEqual(
+            self._audit_count(AUDIT_ACTION_TICKET_CALL_NEXT), before_call
+        )
+        self.assertEqual(self._audit_count(AUDIT_ACTION_TICKET_COMPLETE), 0)
+
+    def test_legacy_ticket_null_ownership_compatible(self):
+        with self.TestingSessionLocal() as db:
+            legacy_ticket = QueueTicket(
+                ticket_number="SQ-LEGACY-001",
+                service_id=self.exam_service.id,
+                user_id=None,
+                status=TicketStatus.WAITING.value,
+            )
+            db.add(legacy_ticket)
+            db.commit()
+            db.refresh(legacy_ticket)
+
+        code, called = self.client.post(
+            f"/api/services/{self.exam_service.id}/call-next",
+            headers=self.staff_headers,
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(called["ticket_number"], "SQ-LEGACY-001")
+        with self.TestingSessionLocal() as db:
+            record = db.scalar(
+                select(AuditLog).where(
+                    AuditLog.action == AUDIT_ACTION_TICKET_CALL_NEXT
+                )
+            )
+        self.assertIsNotNone(record)
+        self.assertEqual(record.actor_id, self.staff_user.id)
+        self.assertIsNone(record.target_user_id)
+
+    def test_rollback_no_orphan_audit_or_independent_commit(self):
+        _, ticket = self.client.post(
+            "/api/tickets",
+            {"service_id": self.exam_service.id},
+            headers=self.student_headers,
+        )
+        before_call = self._audit_count(AUDIT_ACTION_TICKET_CALL_NEXT)
+
+        # Force commit to fail inside transition_ticket_status.
+        from unittest.mock import patch
+
+        with patch(
+            "sqlalchemy.orm.Session.commit",
+            side_effect=IntegrityError("mock", (), Exception("mock orig")),
+        ):
+            code, _ = self.client.post(
+                f"/api/services/{self.exam_service.id}/call-next",
+                headers=self.staff_headers,
+            )
+        self.assertEqual(code, 409)
+
+        # Neither the ticket change nor the audit record is persisted.
+        self.assertEqual(
+            self._audit_count(AUDIT_ACTION_TICKET_CALL_NEXT), before_call
+        )
+        with self.TestingSessionLocal() as db:
+            row = db.scalar(
+                select(QueueTicket).where(
+                    QueueTicket.ticket_number == ticket["ticket_number"]
+                )
+            )
+        self.assertEqual(row.status, TicketStatus.WAITING.value)
 
 
 if __name__ == "__main__":

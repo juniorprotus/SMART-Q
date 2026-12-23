@@ -18,6 +18,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.config import get_settings  # noqa: E402
 from app.database import Base, get_db  # noqa: E402
 from app.main import app, ensure_queue_indexes  # noqa: E402
+from app.rate_limit import reset_rate_limits  # noqa: E402
 from app.models import (  # noqa: E402
     Service,
     StaffServiceAssignment,
@@ -37,6 +38,7 @@ class AuthASGITestClient:
 
     def __init__(self, asgi_app):
         self.app = asgi_app
+        self.last_response_headers = {}
 
     def request(
         self,
@@ -97,6 +99,10 @@ class AuthASGITestClient:
                 nonlocal status_code
                 if message["type"] == "http.response.start":
                     status_code = message["status"]
+                    self.last_response_headers = {
+                        k.decode("latin-1").lower(): v.decode("latin-1")
+                        for k, v in message.get("headers", [])
+                    }
                 elif message["type"] == "http.response.body":
                     chunks.append(message.get("body", b""))
 
@@ -132,6 +138,8 @@ class AuthenticationTests(unittest.TestCase):
         self._prev_secret = os.environ.get("SECRET_KEY")
         os.environ["SECRET_KEY"] = "test-only-jwt-signing-secret-key-2026"
         get_settings.cache_clear()
+
+        reset_rate_limits()
 
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.temp_dir.name, "test_auth.db")
@@ -426,6 +434,306 @@ class AuthenticationTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {expired_token}"},
         )
         self.assertEqual(code_expired, 401)
+
+    def test_login_rate_limit_ip_returns_429(self):
+        reset_rate_limits()
+        payload = {"email": "rl@test.edu", "password": "wrong"}
+        for _ in range(10):
+            self.client.post("/api/auth/login", payload)
+        code, _ = self.client.post("/api/auth/login", payload)
+        self.assertEqual(code, 429)
+        self.assertIn("retry-after", self.client.last_response_headers)
+
+    def test_login_rate_limit_email_returns_429(self):
+        reset_rate_limits()
+        # Use different IPs conceptually impossible with TestClient, so test email limit
+        # by exhausting per-email limit (5) with varied IPs (same IP, different email not possible).
+        # Test per-email limit: 5 attempts for same email from same IP.
+        payload = {"email": "emaillimit@test.edu", "password": "wrong"}
+        for _ in range(5):
+            self.client.post("/api/auth/login", payload)
+        code, _ = self.client.post("/api/auth/login", payload)
+        self.assertEqual(code, 429)
+
+    def test_register_rate_limit_ip_returns_429(self):
+        reset_rate_limits()
+        for i in range(5):
+            self.client.post(
+                "/api/auth/register",
+                {
+                    "email": f"reg{i}@test.edu",
+                    "full_name": f"User {i}",
+                    "password": "StrongPassword123!",
+                },
+            )
+        code, _ = self.client.post(
+            "/api/auth/register",
+            {
+                "email": "reg5@test.edu",
+                "full_name": "User 5",
+                "password": "StrongPassword123!",
+            },
+        )
+        self.assertEqual(code, 429)
+
+    def test_rate_limit_legitimate_login_succeeds(self):
+        reset_rate_limits()
+        # Register first
+        self.client.post(
+            "/api/auth/register",
+            {
+                "email": "legit@test.edu",
+                "full_name": "Legit User",
+                "password": "StrongPassword123!",
+            },
+        )
+        code, data = self.client.post(
+            "/api/auth/login",
+            {"email": "legit@test.edu", "password": "StrongPassword123!"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(data["access_token"])
+
+    def test_rate_limit_legitimate_registration_succeeds(self):
+        reset_rate_limits()
+        code, data = self.client.post(
+            "/api/auth/register",
+            {
+                "email": "newuser@test.edu",
+                "full_name": "New User",
+                "password": "StrongPassword123!",
+            },
+        )
+        self.assertEqual(code, 201)
+
+    def test_rate_limit_malformed_body_retains_validation(self):
+        reset_rate_limits()
+        code, _ = self.client.post("/api/auth/login", {})
+        # Should get 422 (validation error), not 429
+        self.assertEqual(code, 422)
+
+    def test_rate_limit_independent_accounts(self):
+        reset_rate_limits()
+        # Exhaust email limit for one account
+        payload_a = {"email": "accounta@test.edu", "password": "wrong"}
+        for _ in range(5):
+            self.client.post("/api/auth/login", payload_a)
+        # Different account should still be allowed (up to its own limit)
+        payload_b = {"email": "accountb@test.edu", "password": "wrong"}
+        code, _ = self.client.post("/api/auth/login", payload_b)
+        self.assertNotEqual(code, 429)
+
+    def test_rate_limit_expired_window_recovery(self):
+        import time as _time
+        from app.rate_limit import _windows, _lock
+        reset_rate_limits()
+        payload = {"email": "expiry@test.edu", "password": "wrong"}
+        for _ in range(5):
+            self.client.post("/api/auth/login", payload)
+        # Manually expire all timestamps
+        now = _time.monotonic()
+        with _lock:
+            for key in list(_windows.keys()):
+                _windows[key] = [t - 901 for t in _windows[key]]
+        # Should succeed now
+        code, _ = self.client.post("/api/auth/login", payload)
+        self.assertNotEqual(code, 429)
+
+    def test_rate_limit_concurrent_handling(self):
+        reset_rate_limits()
+        import threading
+        results = []
+
+        def worker():
+            code, _ = self.client.post(
+                "/api/auth/login",
+                {"email": "concurrent@test.edu", "password": "wrong"},
+            )
+            results.append(code)
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        # At least some should be 429 (10 IP limit)
+        self.assertTrue(any(c == 429 for c in results))
+
+    def test_rate_limit_retry_after_header(self):
+        reset_rate_limits()
+        payload = {"email": "retry@test.edu", "password": "wrong"}
+        for _ in range(10):
+            self.client.post("/api/auth/login", payload)
+        code, _ = self.client.post("/api/auth/login", payload)
+        self.assertEqual(code, 429)
+        self.assertIn("retry-after", self.client.last_response_headers)
+        retry_after = int(self.client.last_response_headers["retry-after"])
+        self.assertGreater(retry_after, 0)
+        self.assertLessEqual(retry_after, 901)
+
+    def test_rate_limit_register_malformed_body_retains_validation(self):
+        reset_rate_limits()
+        code, _ = self.client.post("/api/auth/register", {})
+        self.assertEqual(code, 422)
+
+
+class StaffAssignmentRefreshTests(unittest.TestCase):
+    """Verify /api/auth/me reflects live staff assignment changes."""
+
+    def setUp(self):
+        self._prev_secret = os.environ.get("SECRET_KEY")
+        os.environ["SECRET_KEY"] = "test-only-jwt-signing-secret-key-2026"
+        get_settings.cache_clear()
+
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.temp_dir.name, "test_auth_refresh.db")
+        self.engine = create_engine(
+            f"sqlite:///{self.db_path}",
+            connect_args={"check_same_thread": False},
+        )
+        self.TestingSessionLocal = sessionmaker(
+            bind=self.engine,
+            autoflush=False,
+            autocommit=False,
+        )
+        Base.metadata.create_all(bind=self.engine)
+        ensure_queue_indexes(self.engine)
+
+        def override_get_db():
+            db = self.TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        app.dependency_overrides[get_db] = override_get_db
+        self.client = AuthASGITestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        self.engine.dispose()
+        self.temp_dir.cleanup()
+        if self._prev_secret is None:
+            os.environ.pop("SECRET_KEY", None)
+        else:
+            os.environ["SECRET_KEY"] = self._prev_secret
+        get_settings.cache_clear()
+
+    def _staff_token(self, staff_id: int) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {create_access_token(
+                user_id=staff_id, role=UserRole.STAFF.value
+            )}"
+        }
+
+    def test_auth_me_reflects_newly_added_assignment(self):
+        with self.TestingSessionLocal() as db:
+            service = Service(
+                name="Examination Office",
+                description="Exam enquiries",
+                average_service_minutes=5,
+            )
+            staff = User(
+                email="staff@example.edu",
+                full_name="Queue Staff",
+                password_hash=hash_password("StaffPassword123!"),
+                role=UserRole.STAFF.value,
+                is_active=True,
+            )
+            db.add_all([service, staff])
+            db.flush()
+            db.add(
+                StaffServiceAssignment(user_id=staff.id, service_id=service.id)
+            )
+            db.commit()
+            staff_id = staff.id
+            service_id = service.id
+
+        # Initial profile reflects the existing assignment.
+        code, profile = self.client.get(
+            "/api/auth/me", headers=self._staff_token(staff_id)
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            profile["assigned_service_ids"], [service_id]
+        )
+
+        # Add a second assignment directly in the database.
+        second_service = Service(
+            name="Finance Office",
+            description="Fee enquiries",
+            average_service_minutes=7,
+        )
+        with self.TestingSessionLocal() as db:
+            db.add(second_service)
+            db.flush()
+            db.add(
+                StaffServiceAssignment(
+                    user_id=staff_id, service_id=second_service.id
+                )
+            )
+            db.commit()
+            second_service_id = second_service.id
+
+        # The live profile reflects both assignments without re-login.
+        code, profile = self.client.get(
+            "/api/auth/me", headers=self._staff_token(staff_id)
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            sorted(profile["assigned_service_ids"]),
+            sorted([service_id, second_service_id]),
+        )
+
+    def test_auth_me_reflects_removed_assignment(self):
+        with self.TestingSessionLocal() as db:
+            service = Service(
+                name="Examination Office",
+                description="Exam enquiries",
+                average_service_minutes=5,
+            )
+            staff = User(
+                email="staff@example.edu",
+                full_name="Queue Staff",
+                password_hash=hash_password("StaffPassword123!"),
+                role=UserRole.STAFF.value,
+                is_active=True,
+            )
+            db.add_all([service, staff])
+            db.flush()
+            db.add(
+                StaffServiceAssignment(user_id=staff.id, service_id=service.id)
+            )
+            db.commit()
+            staff_id = staff.id
+            service_id = service.id
+
+        # Initial profile reflects the assignment.
+        code, profile = self.client.get(
+            "/api/auth/me", headers=self._staff_token(staff_id)
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            profile["assigned_service_ids"], [service_id]
+        )
+
+        # Remove the assignment directly in the database.
+        with self.TestingSessionLocal() as db:
+            assignment = db.scalar(
+                select(StaffServiceAssignment).where(
+                    StaffServiceAssignment.user_id == staff_id,
+                    StaffServiceAssignment.service_id == service_id,
+                )
+            )
+            db.delete(assignment)
+            db.commit()
+
+        # The live profile reflects the removal without re-login.
+        code, profile = self.client.get(
+            "/api/auth/me", headers=self._staff_token(staff_id)
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(profile["assigned_service_ids"], [])
 
 
 if __name__ == "__main__":

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   QUEUE_POLL_INTERVAL_MS,
+  STAFF_ASSIGNMENT_REFRESH_INTERVAL_MS,
   callNextTicket,
   cancelTicket,
   completeTicket,
   fetchServices,
+  fetchStaffProfile,
   fetchTickets,
 } from '../api/queueApi'
 import type { Service, StaffTicket } from '../types/queue'
@@ -75,6 +77,8 @@ export function StaffDashboard({
   const activeActionRef = useRef<string | null>(null)
   const selectedServiceIdRef = useRef<number | null>(null)
   const lastErrorWasPollRef = useRef(false)
+  const isRefreshingProfileRef = useRef(false)
+  const isMountedRef = useRef(false)
 
   const handleAuthError = useCallback((err: unknown): boolean => {
     if (err instanceof ApiError && err.status === 401) {
@@ -146,20 +150,72 @@ export function StaffDashboard({
     }
   }, [handleAuthError])
 
-  // Load active services on mount
+  // Refresh assigned services from the live staff profile, separate from
+  // the five-second queue poll. Prevents overlapping refresh requests.
+  const refreshAssignments = useCallback(async () => {
+    if (isRefreshingProfileRef.current) return
+    isRefreshingProfileRef.current = true
+
+    try {
+      const [profile, data] = await Promise.all([
+        fetchStaffProfile(),
+        fetchServices(),
+      ])
+
+      if (!isMountedRef.current) return
+
+      const assignedIds = profile.assigned_service_ids
+      const availableServices = assignedIds.length > 0
+        ? data.filter((s) => assignedIds.includes(s.id))
+        : []
+
+      setServices(availableServices)
+
+      // Clear an invalid selected service (removed or deactivated).
+      if (
+        selectedServiceIdRef.current !== null &&
+        !availableServices.some((s) => s.id === selectedServiceIdRef.current)
+      ) {
+        setSelectedServiceId(null)
+        setServingTicket(null)
+        setWaitingTickets([])
+      }
+    } catch (err) {
+      if (handleAuthError(err)) return
+      // Temporary network failure: keep existing dashboard state.
+    } finally {
+      isRefreshingProfileRef.current = false
+    }
+  }, [handleAuthError])
+
+  // Load active services and the staff profile on mount. Refresh assignments
+  // periodically and when the dashboard becomes visible again.
   useEffect(() => {
+    isMountedRef.current = true
+
     let ignore = false
 
     async function initServices() {
       try {
+        // Load current active services.
         const data = await fetchServices()
         if (ignore) return
 
-        // Staff can only access assigned services.
-        const availableServices =
-          assignedServiceIds.length > 0
-            ? data.filter((s) => assignedServiceIds.includes(s.id))
-            : []
+        // Load the live assigned service IDs from the staff profile, falling
+        // back to the login-time snapshot if the profile request fails.
+        let assignedIds: number[]
+        try {
+          const profile = await fetchStaffProfile()
+          assignedIds = profile.assigned_service_ids
+        } catch (profileErr) {
+          if (handleAuthError(profileErr)) return
+          assignedIds = assignedServiceIds
+        }
+        if (ignore) return
+
+        const availableServices = assignedIds.length > 0
+          ? data.filter((s) => assignedIds.includes(s.id))
+          : []
 
         if (ignore) return
 
@@ -187,10 +243,29 @@ export function StaffDashboard({
     }
 
     initServices()
+
+    // Periodic assignment refresh (~30s), separate from the 5s queue poll.
+    const refreshInterval = window.setInterval(() => {
+      void refreshAssignments()
+    }, STAFF_ASSIGNMENT_REFRESH_INTERVAL_MS)
+
+    // Refresh assignments when the dashboard becomes visible again.
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAssignments()
+      }
+    }
+    window.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('focus', handleVisibilityChange)
+
     return () => {
       ignore = true
+      isMountedRef.current = false
+      window.clearInterval(refreshInterval)
+      window.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('focus', handleVisibilityChange)
     }
-  }, [assignedServiceIds])
+  }, [refreshAssignments, handleAuthError, assignedServiceIds])
 
   // Fetch and poll serving + waiting queues every 5s for selectedServiceId
   useEffect(() => {

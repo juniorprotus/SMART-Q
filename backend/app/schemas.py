@@ -1,7 +1,14 @@
 import re
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -100,3 +107,86 @@ class AuthTokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserProfileResponse
+
+
+class ServiceAssignmentSummary(BaseModel):
+    assignment_id: int
+    user_id: int
+    email: str
+    full_name: str
+    role: str
+
+
+class AdminServiceResponse(BaseModel):
+    id: int
+    name: str
+    description: str
+    average_service_minutes: int
+    is_active: bool
+    assignments: list[ServiceAssignmentSummary] = []
+
+
+class ServiceCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=100)
+    description: str = Field(default="", max_length=255)
+    average_service_minutes: int = Field(gt=0, le=1440)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Service name cannot be blank.")
+        if len(stripped) > 100:
+            raise ValueError("Service name must not exceed 100 characters.")
+        return stripped
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class ServiceUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=255)
+    average_service_minutes: int | None = Field(default=None, gt=0, le=1440)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Service name cannot be blank.")
+        if len(stripped) > 100:
+            raise ValueError("Service name must not exceed 100 characters.")
+        return stripped
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        return value.strip()
+
+    @model_validator(mode="after")
+    def reject_empty_update(self):
+        if (
+            self.name is None
+            and self.description is None
+            and self.average_service_minutes is None
+        ):
+            raise ValueError("At least one field must be provided to update a service.")
+        return self
+
+
+class ServiceStatusUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_active: StrictBool

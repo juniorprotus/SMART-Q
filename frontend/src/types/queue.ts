@@ -49,3 +49,31 @@ export interface AssignStaffRequest {
   user_id: number
   service_id: number
 }
+
+export interface ServiceAssignmentSummary {
+  assignment_id: number
+  user_id: number
+  email: string
+  full_name: string
+  role: UserRole
+}
+
+export interface AdminService extends Service {
+  assignments: ServiceAssignmentSummary[]
+}
+
+export interface CreateServiceRequest {
+  name: string
+  description: string
+  average_service_minutes: number
+}
+
+export interface UpdateServiceRequest {
+  name?: string
+  description?: string
+  average_service_minutes?: number
+}
+
+export interface ServiceStatusUpdateRequest {
+  is_active: boolean
+}

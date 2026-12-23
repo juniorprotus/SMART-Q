@@ -1,5 +1,6 @@
 
 from contextlib import asynccontextmanager
+from typing import Optional
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
@@ -37,6 +38,14 @@ from app.schemas import (
     UserProfileResponse,
     UserRegisterRequest,
 )
+from app.rate_limit import rate_limit_login, rate_limit_register
+from app.services.audit import (
+    AUDIT_ACTION_TICKET_CALL_NEXT,
+    AUDIT_ACTION_TICKET_CANCEL,
+    AUDIT_ACTION_TICKET_COMPLETE,
+    AUDIT_ACTION_TICKET_CREATE,
+    log_action,
+)
 from app.security import (
     create_access_token,
     hash_password,
@@ -66,7 +75,7 @@ async def lifespan(app: FastAPI):
     # Add the initial university services if the database is empty.
     with SessionLocal() as db:
         existing_services = db.scalar(
-            select(func.count()).select_from(Service)
+     select(func.count()).select_from(Service)
         )
 
         if existing_services == 0:
@@ -149,6 +158,7 @@ def get_services(db: Session = Depends(get_db)):
 def register_student(
     request: UserRegisterRequest,
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(rate_limit_register),
 ):
     existing_email = db.scalar(
         select(User.id).where(User.email == request.email)
@@ -202,6 +212,7 @@ def register_student(
 def login(
     request: UserLoginRequest,
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(rate_limit_login),
 ):
     user = db.scalar(
         select(User)
@@ -343,6 +354,8 @@ def transition_ticket_status(
     ticket: QueueTicket,
     target_status: TicketStatus,
     db: Session,
+    actor_id: Optional[int] = None,
+    audit_action: Optional[str] = None,
 ) -> QueueTicket:
     """Validate and apply a ticket status transition safely."""
     current_status = TicketStatus(ticket.status)
@@ -371,6 +384,22 @@ def transition_ticket_status(
             )
 
     ticket.status = target_status.value
+
+    if audit_action:
+        detail = {
+            "ticket_number": ticket.ticket_number,
+            "service_id": ticket.service_id,
+            "previous_status": current_status.value,
+            "new_status": target_status.value,
+        }
+        target_user_id = ticket.user_id if ticket.user_id else None
+        log_action(
+            db,
+            audit_action,
+            actor_id=actor_id,
+            target_user_id=target_user_id,
+            detail=detail,
+        )
 
     try:
         db.commit()
@@ -403,6 +432,23 @@ def create_ticket(
             detail="The selected service is unavailable.",
         )
 
+    # Prevent duplicate active tickets for the same student and service.
+    # Waiting and serving tickets count as active.
+    existing_active = db.scalar(
+        select(QueueTicket.id).where(
+            QueueTicket.user_id == current_user.id,
+            QueueTicket.service_id == service.id,
+            QueueTicket.status.in_(
+                [TicketStatus.WAITING.value, TicketStatus.SERVING.value]
+            ),
+        )
+    )
+    if existing_active is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You already have an active ticket for this service.",
+        )
+
     ticket = QueueTicket(
         ticket_number=f"SQ-{service.id:02d}-{uuid4().hex[:6].upper()}",
         service_id=service.id,
@@ -410,6 +456,17 @@ def create_ticket(
     )
 
     db.add(ticket)
+    log_action(
+        db,
+        AUDIT_ACTION_TICKET_CREATE,
+        actor_id=current_user.id,
+        target_user_id=None,
+        detail={
+            "ticket_number": ticket.ticket_number,
+            "service_id": service.id,
+            "service_name": service.name,
+        },
+    )
     try:
         db.commit()
     except IntegrityError:
@@ -513,7 +570,7 @@ def call_next_ticket(
     db: Session = Depends(get_db),
 ):
     service = db.get(Service, service_id)
-    if service is None or not service.is_active:
+    if service is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The selected service is unavailable.",
@@ -547,7 +604,13 @@ def call_next_ticket(
             detail="No waiting tickets in the queue for this service.",
         )
 
-    transition_ticket_status(next_ticket, TicketStatus.SERVING, db)
+    transition_ticket_status(
+        next_ticket,
+        TicketStatus.SERVING,
+        db,
+        actor_id=current_user.id,
+        audit_action=AUDIT_ACTION_TICKET_CALL_NEXT,
+    )
     return build_staff_ticket_response(next_ticket, db)
 
 
@@ -564,7 +627,13 @@ def complete_ticket(
 ):
     ticket = get_ticket_by_number_or_404(ticket_number, db)
     ensure_service_access(current_user, ticket.service_id)
-    transition_ticket_status(ticket, TicketStatus.COMPLETED, db)
+    transition_ticket_status(
+        ticket,
+        TicketStatus.COMPLETED,
+        db,
+        actor_id=current_user.id,
+        audit_action=AUDIT_ACTION_TICKET_COMPLETE,
+    )
     return build_staff_ticket_response(ticket, db)
 
 
@@ -581,5 +650,11 @@ def cancel_ticket(
 ):
     ticket = get_ticket_by_number_or_404(ticket_number, db)
     ensure_service_access(current_user, ticket.service_id)
-    transition_ticket_status(ticket, TicketStatus.CANCELLED, db)
+    transition_ticket_status(
+        ticket,
+        TicketStatus.CANCELLED,
+        db,
+        actor_id=current_user.id,
+        audit_action=AUDIT_ACTION_TICKET_CANCEL,
+    )
     return build_staff_ticket_response(ticket, db)

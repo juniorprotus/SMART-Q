@@ -2,11 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   QUEUE_POLL_INTERVAL_MS,
-  clearActiveTicket,
   createTicket,
+  fetchMyTickets,
   fetchServices,
   fetchTicket,
-  getStoredActiveTicket,
   storeActiveTicket,
 } from '../api/queueApi'
 import type { Service, Ticket } from '../types/queue'
@@ -35,16 +34,6 @@ function isTerminalTicketStatus(status: string): boolean {
   return status === 'completed' || status === 'cancelled'
 }
 
-function isSameTicketState(left: Ticket | null, right: Ticket): boolean {
-  if (!left) return false
-  return (
-    left.ticket_number === right.ticket_number &&
-    left.status === right.status &&
-    left.queue_position === right.queue_position &&
-    left.estimated_wait_minutes === right.estimated_wait_minutes
-  )
-}
-
 export function StudentDashboard({
   onNavigate,
   onStudentLogout,
@@ -52,18 +41,19 @@ export function StudentDashboard({
   studentId,
 }: StudentDashboardProps) {
   const [services, setServices] = useState<Service[]>([])
-  const [selectedServiceId, setSelectedServiceId] = useState<number | null>(null)
-  const [ticket, setTicket] = useState<Ticket | null>(null)
+  const [selectedServiceId, setSelectedServiceId] = useState<number | null>(
+    null
+  )
+  const [tickets, setTickets] = useState<Ticket[]>([])
 
   const [isLoading, setIsLoading] = useState(true)
-  const [isRecoveringTicket, setIsRecoveringTicket] = useState(
-    () => (studentId !== null ? getStoredActiveTicket(studentId) !== null : false)
-  )
+  const [isRecoveringTickets, setIsRecoveringTickets] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const activeTicketNumberRef = useRef<string | null>(null)
-  const isPollingTicketRef = useRef(false)
+  const activeTicketsRef = useRef<Ticket[]>([])
+  const isPollingTicketsRef = useRef(false)
+  const isRefreshingServicesRef = useRef(false)
   const isSubmittingRef = useRef(false)
   const lastErrorWasPollRef = useRef(false)
 
@@ -75,56 +65,83 @@ export function StudentDashboard({
     return false
   }, [onStudentLogout])
 
-  useEffect(() => {
-    activeTicketNumberRef.current = ticket?.ticket_number ?? null
-  }, [ticket?.ticket_number])
+  const activeTickets = tickets.filter(
+    (t) => !isTerminalTicketStatus(t.status)
+  )
+  const terminalTickets = tickets.filter((t) => isTerminalTicketStatus(t.status))
 
-  // Load services and recover any saved active ticket on mount
+  const hasActiveTicketForService = useCallback(
+    (serviceId: number): boolean => {
+      const service = services.find((s) => s.id === serviceId)
+      if (!service) return false
+      return activeTickets.some((t) => t.service_name === service.name)
+    },
+    [services, activeTickets]
+  )
+
+  // Load services and recover all active tickets from the server on mount.
+  // Server-side recovery via GET /api/tickets/my works without localStorage
+  // and on any browser or device.
   useEffect(() => {
     let ignore = false
 
     async function initDashboard() {
-      const savedTicketNumber =
-        studentId !== null ? getStoredActiveTicket(studentId) : null
+      setIsRecoveringTickets(true)
 
       try {
-        const [servicesResult, ticketResult] = await Promise.allSettled([
+        const [servicesResult, ticketsResult] = await Promise.allSettled([
           fetchServices(),
-          savedTicketNumber ? fetchTicket(savedTicketNumber) : Promise.resolve(null),
+          fetchMyTickets(),
         ])
 
         if (ignore) return
 
-        let recoveredTicket: Ticket | null = null
+        let recoveredTickets: Ticket[] = []
         let recoveryError: string | null = null
 
-        if (savedTicketNumber) {
-          if (ticketResult.status === 'fulfilled') {
-            recoveredTicket = ticketResult.value
-            if (recoveredTicket) {
-              activeTicketNumberRef.current = recoveredTicket.ticket_number
-              setTicket(recoveredTicket)
-              if (isTerminalTicketStatus(recoveredTicket.status)) {
-                clearActiveTicket(studentId!)
+        if (ticketsResult.status === 'fulfilled') {
+          recoveredTickets = ticketsResult.value
+          setTickets(recoveredTickets)
+
+          // Keep localStorage in sync for convenience, but recovery is
+          // server-side and does not depend on it.
+          if (studentId !== null) {
+            const activeNow = recoveredTickets.filter(
+              (t) => !isTerminalTicketStatus(t.status)
+            )
+            if (activeNow.length > 0) {
+              try {
+                window.localStorage.setItem(
+                  `smartq_active_ticket_${studentId}`,
+                  activeNow[0].ticket_number
+                )
+              } catch {
+                // Ignore storage quota or restricted context errors
+              }
+            } else {
+              try {
+                window.localStorage.removeItem(
+                  `smartq_active_ticket_${studentId}`
+                )
+              } catch {
+                // Ignore storage errors
               }
             }
+          }
+        } else {
+          const reason = ticketsResult.reason
+          if (handleAuthError(reason)) return
+          if (reason instanceof ApiError && reason.status === 403) {
+            recoveryError =
+              'Your tickets cannot be accessed by your account. You can generate a new ticket below.'
+          } else if (reason instanceof ApiError && reason.status === 404) {
+            recoveryError =
+              'No tickets were found for your account. You can generate a new ticket below.'
           } else {
-            const reason = ticketResult.reason
-            if (handleAuthError(reason)) return
-            if (reason instanceof ApiError && reason.status === 403) {
-              clearActiveTicket(studentId!)
-              recoveryError =
-                'This saved ticket cannot be accessed by your account. You can generate a new ticket below.'
-            } else if (reason instanceof ApiError && reason.status === 404) {
-              clearActiveTicket(studentId!)
-              recoveryError =
-                'Your saved ticket could not be found. You can generate a new ticket below.'
-            } else {
-              recoveryError =
-                reason instanceof Error
-                  ? `${reason.message} Your saved ticket was kept—please refresh to retry recovery.`
-                  : 'Unable to recover your saved ticket right now.'
-            }
+            recoveryError =
+              reason instanceof Error
+                ? `${reason.message} Please refresh to retry recovery.`
+                : 'Unable to recover your tickets right now.'
           }
         }
 
@@ -133,13 +150,12 @@ export function StudentDashboard({
           setServices(loadedServices)
 
           if (loadedServices.length > 0) {
-            const matchedService = recoveredTicket
-              ? loadedServices.find(
-                  (service) => service.name === recoveredTicket.service_name
-                )
-              : undefined
+            // Prefer a service with no active ticket, otherwise the first.
+            const availableService = loadedServices.find(
+              (s) => !hasActiveTicketForService(s.id)
+            )
             setSelectedServiceId(
-              matchedService ? matchedService.id : loadedServices[0].id
+              availableService ? availableService.id : loadedServices[0].id
             )
           }
 
@@ -160,7 +176,7 @@ export function StudentDashboard({
       } finally {
         if (!ignore) {
           setIsLoading(false)
-          setIsRecoveringTicket(false)
+          setIsRecoveringTickets(false)
         }
       }
     }
@@ -171,137 +187,178 @@ export function StudentDashboard({
     }
   }, [handleAuthError, studentId])
 
-  const ticketNumber = ticket?.ticket_number ?? null
-  const ticketStatus = ticket?.status ?? null
-
-  // Poll active ticket status every 5 seconds until completed or cancelled
+  // Refresh available services periodically and on visibility/focus changes
+  // so deactivated services disappear and newly activated ones appear without
+  // requiring a manual page reload.
   useEffect(() => {
-    if (!ticketNumber || !ticketStatus || isTerminalTicketStatus(ticketStatus)) {
-      return
-    }
-
-    let ignore = false
-
-    async function pollTicket() {
-      if (
-        ignore ||
-        isPollingTicketRef.current ||
-        activeTicketNumberRef.current !== ticketNumber
-      ) {
-        return
-      }
-
-      isPollingTicketRef.current = true
-
+    async function refreshServices() {
+      if (isRefreshingServicesRef.current) return
+      isRefreshingServicesRef.current = true
       try {
-        const latest = await fetchTicket(ticketNumber as string)
-        if (ignore || activeTicketNumberRef.current !== ticketNumber) {
-          return
-        }
+        const loadedServices = await fetchServices()
+        setServices(loadedServices)
 
-        if (isTerminalTicketStatus(latest.status)) {
-          clearActiveTicket(studentId!)
-        }
+        const stillValid =
+          selectedServiceId !== null &&
+          loadedServices.some((s) => s.id === selectedServiceId && s.is_active)
 
-        setTicket((prev) => (isSameTicketState(prev, latest) ? prev : latest))
-
-        if (lastErrorWasPollRef.current) {
-          lastErrorWasPollRef.current = false
-          setError(null)
+        if (!stillValid && loadedServices.length > 0) {
+          const availableService = loadedServices.find(
+            (s) => !activeTickets.some((t) => t.service_name === s.name)
+          )
+          setSelectedServiceId(
+            availableService ? availableService.id : loadedServices[0].id
+          )
+        } else if (loadedServices.length === 0) {
+          setSelectedServiceId(null)
         }
       } catch (err) {
-        if (ignore || activeTicketNumberRef.current !== ticketNumber) {
-          return
-        }
-
         if (handleAuthError(err)) return
-
-        if (err instanceof ApiError && err.status === 403) {
-          clearActiveTicket(studentId!)
-          activeTicketNumberRef.current = null
-          lastErrorWasPollRef.current = false
-          setTicket(null)
-          setError(
-            'This saved ticket cannot be accessed by your account. You can generate a new ticket below.'
-          )
-          return
-        }
-
-        if (err instanceof ApiError && err.status === 404) {
-          clearActiveTicket(studentId!)
-          activeTicketNumberRef.current = null
-          lastErrorWasPollRef.current = false
-          setTicket(null)
-          setError(
-            'Your saved ticket is no longer available. You can generate a new ticket below.'
-          )
-          return
-        }
-
-        lastErrorWasPollRef.current = true
-        setError(
-          err instanceof Error
-            ? `${err.message} Showing your last known ticket details.`
-            : 'Unable to refresh ticket status. Showing your last known ticket details.'
-        )
+        // Keep existing services on transient errors.
       } finally {
-        isPollingTicketRef.current = false
+        isRefreshingServicesRef.current = false
       }
     }
 
     const intervalId = window.setInterval(() => {
-      void pollTicket()
+      void refreshServices()
+    }, QUEUE_POLL_INTERVAL_MS)
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'visible') {
+        void refreshServices()
+      }
+    }
+
+    function handleFocus() {
+      void refreshServices()
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('focus', handleFocus)
+
+    return () => {
+      window.clearInterval(intervalId)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.removeEventListener('focus', handleFocus)
+    }
+  }, [handleAuthError, selectedServiceId, activeTickets])
+
+  // Poll all active tickets every 5 seconds until they reach a terminal state.
+  useEffect(() => {
+    if (activeTickets.length === 0 || isPollingTicketsRef.current) {
+      return
+    }
+
+    activeTicketsRef.current = activeTickets
+
+    async function pollTickets() {
+      if (isPollingTicketsRef.current) {
+        return
+      }
+      isPollingTicketsRef.current = true
+
+      const activeNow = activeTicketsRef.current
+
+      await Promise.all(
+        activeNow.map(async (ticket) => {
+          try {
+            const latest = await fetchTicket(ticket.ticket_number)
+
+            if (isTerminalTicketStatus(latest.status)) {
+              if (studentId !== null) {
+                try {
+                  window.localStorage.removeItem(
+                    `smartq_active_ticket_${studentId}`
+                  )
+                } catch {
+                  // Ignore storage errors
+                }
+              }
+            }
+
+            setTickets((prev) => {
+              const exists = prev.some(
+                (t) => t.ticket_number === latest.ticket_number
+              )
+              if (!exists) return prev
+              return prev.map((t) =>
+                t.ticket_number === latest.ticket_number ? latest : t
+              )
+            })
+
+            if (lastErrorWasPollRef.current) {
+              lastErrorWasPollRef.current = false
+              setError(null)
+            }
+          } catch (err) {
+            if (handleAuthError(err)) return
+            if (err instanceof ApiError && err.status === 403) {
+              setTickets((prev) =>
+                prev.filter((t) => t.ticket_number !== ticket.ticket_number)
+              )
+              lastErrorWasPollRef.current = false
+              setError(
+                'This ticket cannot be accessed by your account. You can generate a new ticket below.'
+              )
+              return
+            }
+            if (err instanceof ApiError && err.status === 404) {
+              setTickets((prev) =>
+                prev.filter((t) => t.ticket_number !== ticket.ticket_number)
+              )
+              lastErrorWasPollRef.current = false
+              setError(
+                'Your ticket is no longer available. You can generate a new ticket below.'
+              )
+              return
+            }
+            lastErrorWasPollRef.current = true
+            setError(
+              err instanceof Error
+                ? `${err.message} Showing your last known ticket details.`
+                : 'Unable to refresh ticket status. Showing your last known ticket details.'
+            )
+          } finally {
+            isPollingTicketsRef.current = false
+          }
+        })
+      )
+    }
+
+    void pollTickets()
+
+    const intervalId = window.setInterval(() => {
+      void pollTickets()
     }, QUEUE_POLL_INTERVAL_MS)
 
     return () => {
-      ignore = true
       window.clearInterval(intervalId)
     }
-  }, [ticketNumber, ticketStatus, handleAuthError, studentId])
+  }, [activeTickets.length, handleAuthError, studentId])
 
   const selectedService = services.find(
     (service) => service.id === selectedServiceId
   )
-  const hasActiveTicket =
-    ticket !== null && !isTerminalTicketStatus(ticket.status)
-  const activeTicketService = ticket
-    ? (services.find((service) => service.name === ticket.service_name) ?? null)
-    : null
-  const isViewingTicketService = Boolean(
-    ticket && selectedService && ticket.service_name === selectedService.name
+  const hasActiveTicketForSelectedService = hasActiveTicketForService(
+    selectedServiceId ?? -1
   )
+  const totalActiveTickets = activeTickets.length
 
   function handleSelectService(serviceId: number) {
-    lastErrorWasPollRef.current = false
     setSelectedServiceId(serviceId)
     setError(null)
-
-    // Preserve active (waiting/serving) tickets across service switches,
-    // but clear completed/cancelled displays when switching to another service.
-    if (ticket && isTerminalTicketStatus(ticket.status)) {
-      const nextService = services.find((service) => service.id === serviceId)
-      if (!nextService || nextService.name !== ticket.service_name) {
-        activeTicketNumberRef.current = null
-        setTicket(null)
-      }
-    }
   }
 
-  function handleReturnToActiveTicketService() {
-    if (!activeTicketService) return
-    lastErrorWasPollRef.current = false
-    setSelectedServiceId(activeTicketService.id)
-    setError(null)
-  }
-
-  // Create a ticket through the backend
+  // Create a ticket through the backend. Blocked only when the student already
+  // has an active (waiting/serving) ticket for the selected service.
   async function joinQueue() {
     if (
       !selectedService ||
-      hasActiveTicket ||
+      hasActiveTicketForSelectedService ||
       isSubmittingRef.current ||
       isSubmitting ||
-      isRecoveringTicket
+      isRecoveringTickets
     ) {
       return
     }
@@ -313,11 +370,14 @@ export function StudentDashboard({
       setError(null)
 
       const data = await createTicket(selectedService.id)
-      activeTicketNumberRef.current = data.ticket_number
       if (!isTerminalTicketStatus(data.status) && studentId !== null) {
-        storeActiveTicket(data.ticket_number, studentId)
+        try {
+          storeActiveTicket(data.ticket_number, studentId)
+        } catch {
+          // Ignore storage errors
+        }
       }
-      setTicket(data)
+      setTickets((prev) => [...prev, data])
     } catch (err) {
       if (handleAuthError(err)) return
       lastErrorWasPollRef.current = false
@@ -353,7 +413,7 @@ export function StudentDashboard({
             <span>▤</span> Available services
           </a>
           <a className="nav-item" href="#my-ticket">
-            <span>▣</span> My queue ticket
+            <span>▣</span> My queue tickets
           </a>
         </nav>
 
@@ -440,34 +500,6 @@ export function StudentDashboard({
           </div>
         </section>
 
-        <section className="stats-grid" aria-label="Queue overview">
-          <div className="stat-card">
-            <span className="stat-label">Available services</span>
-            <strong>{String(services.length).padStart(2, '0')}</strong>
-            <span className="stat-note">Loaded from backend</span>
-          </div>
-
-          <div className="stat-card">
-            <span className="stat-label">Services operating</span>
-            <strong>
-              {String(services.filter((service) => service.is_active).length).padStart(2, '0')}
-            </strong>
-            <span className="stat-note">
-              <span className="status-dot"></span> Active services
-            </span>
-          </div>
-
-          <div className="stat-card">
-            <span className="stat-label">Your active ticket</span>
-            <strong>{hasActiveTicket ? '01' : '00'}</strong>
-            <span className="stat-note">
-              {ticket
-                ? `${ticket.service_name} · ${getTicketStatusLabel(ticket.status)}`
-                : 'No active ticket'}
-            </span>
-          </div>
-        </section>
-
         <section className="services-section" id="services">
           <div className="section-heading">
             <div>
@@ -491,11 +523,16 @@ export function StudentDashboard({
                 type="button"
                 key={service.id}
                 disabled={
-                  !service.is_active || isLoading || isRecoveringTicket
+                  !service.is_active ||
+                  isLoading ||
+                  isRecoveringTickets ||
+                  hasActiveTicketForService(service.id)
                 }
                 className={`service-card ${
                   selectedServiceId === service.id ? 'selected' : ''
-                }`}
+                } ${hasActiveTicketForService(service.id)
+                  ? 'has-active-ticket'
+                  : ''}`}
                 onClick={() => handleSelectService(service.id)}
               >
                 <div className="service-card-top">
@@ -517,6 +554,10 @@ export function StudentDashboard({
                     {service.is_active ? 'Available' : 'Unavailable'}
                   </span>
                 </div>
+
+                {hasActiveTicketForService(service.id) && (
+                  <span className="service-active-badge">Active ticket</span>
+                )}
               </button>
             ))}
           </div>
@@ -526,109 +567,195 @@ export function StudentDashboard({
           <div className="queue-info">
             <span className="eyebrow">QUEUE REQUEST</span>
 
-            <h2>
-              {hasActiveTicket && !isViewingTicketService
-                ? 'Active ticket in another queue'
-                : ticket && isViewingTicketService
-                  ? ticket.status === 'serving'
-                    ? 'Your ticket is now serving'
-                    : ticket.status === 'completed'
-                      ? 'Your visit is completed'
-                      : ticket.status === 'cancelled'
-                        ? 'Your ticket was cancelled'
-                        : 'Your virtual ticket is ready'
-                  : 'Ready to join a queue?'}
-            </h2>
-
-            <p>
-              Selected service:{' '}
-              <strong>{selectedService?.name || 'Loading service...'}</strong>
-            </p>
-
-            {hasActiveTicket && !isViewingTicketService && ticket && (
-              <div className="active-ticket-notice" role="status">
+            {activeTickets.length > 0 ? (
+              <>
+                <h2>Your active tickets</h2>
                 <p>
-                  You already have an active ticket (
-                  <strong>{ticket.ticket_number}</strong> ·{' '}
-                  {getTicketStatusLabel(ticket.status)}) for{' '}
-                  <strong>{ticket.service_name}</strong>. Please finish or wait
-                  for this ticket before joining another queue.
+                  You have {activeTickets.length} active ticket{
+                    activeTickets.length === 1 ? '' : 's'
+                  } across your selected services.
                 </p>
-                {activeTicketService && (
-                  <button
-                    type="button"
-                    className="return-ticket-button"
-                    onClick={handleReturnToActiveTicketService}
-                  >
-                    Return to {ticket.service_name} →
-                  </button>
-                )}
-              </div>
-            )}
-
-            {ticket && isViewingTicketService && (
-              <div className="ticket-result">
-                <div className="ticket-result-header">
-                  <span>YOUR TICKET NUMBER</span>
-                  <span className={`status-badge status-${ticket.status}`}>
-                    {getTicketStatusLabel(ticket.status)}
-                  </span>
-                </div>
-                <strong>{ticket.ticket_number}</strong>
-                <small>
-                  Status: {getTicketStatusLabel(ticket.status)} · Queue
-                  position: {ticket.queue_position}
-                </small>
-              </div>
+              </>
+            ) : (
+              <>
+                <h2>Ready to join a queue?</h2>
+                <p>
+                  Select a service to create a virtual ticket and track your
+                  place in line.
+                </p>
+              </>
             )}
           </div>
 
-          <div className="queue-action">
-            <div className="wait-estimate">
-              <span>
-                {hasActiveTicket && !isViewingTicketService
-                  ? `Active wait (${ticket?.service_name})`
-                  : 'Estimated waiting time'}
-              </span>
-              <strong>
-                {ticket && (isViewingTicketService || hasActiveTicket)
-                  ? `${ticket.estimated_wait_minutes} min`
-                  : selectedService
+          {selectedService && (
+            <div className="queue-action">
+              <div className="wait-estimate">
+                <span>
+                  {hasActiveTicketForSelectedService
+                    ? `Active wait (${selectedService.name})`
+                    : 'Estimated waiting time'}
+                </span>
+                <strong>
+                  {selectedService
                     ? `${selectedService.average_service_minutes} min average service`
                     : '--'}
-              </strong>
+                </strong>
+              </div>
+
+              <button
+                type="button"
+                className="join-button"
+                onClick={joinQueue}
+                disabled={
+                  !selectedService ||
+                  !selectedService.is_active ||
+                  hasActiveTicketForSelectedService ||
+                  isSubmitting ||
+                  isRecoveringTickets
+                }
+              >
+                {isRecoveringTickets
+                  ? 'Restoring tickets...'
+                  : isSubmitting
+                    ? 'Creating ticket...'
+                    : hasActiveTicketForSelectedService
+                      ? 'Active ticket for this service'
+                      : 'Join virtual queue'}
+                <span>→</span>
+              </button>
+            </div>
+          )}
+
+          <div className="stats-grid" aria-label="Queue overview">
+            <div className="stat-card">
+              <span className="stat-label">Available services</span>
+              <strong>{String(services.length).padStart(2, '0')}</strong>
+              <span className="stat-note">Loaded from backend</span>
             </div>
 
-            <button
-              type="button"
-              className="join-button"
-              onClick={joinQueue}
-              disabled={
-                !selectedService ||
-                !selectedService.is_active ||
-                hasActiveTicket ||
-                isSubmitting ||
-                isRecoveringTicket
-              }
-            >
-              {isRecoveringTicket
-                ? 'Restoring ticket...'
-                : isSubmitting
-                  ? 'Creating ticket...'
-                  : hasActiveTicket
-                    ? 'Active ticket in progress'
-                    : ticket && isViewingTicketService
-                      ? 'Generate another ticket'
-                      : 'Join virtual queue'}{' '}
-              <span>→</span>
-            </button>
+            <div className="stat-card">
+              <span className="stat-label">Services operating</span>
+              <strong>
+                {String(services.filter((service) => service.is_active).length).padStart(2, '0')}
+              </strong>
+              <span className="stat-note">
+                <span className="status-dot"></span> Active services
+              </span>
+            </div>
+
+            <div className="stat-card">
+              <span className="stat-label">Your active tickets</span>
+              <strong>{String(totalActiveTickets).padStart(2, '0')}</strong>
+              <span className="stat-note">
+                {totalActiveTickets > 0
+                  ? activeTickets.map((t) => t.service_name).join(', ')
+                  : 'No active tickets'}
+              </span>
+            </div>
           </div>
+
+          {activeTickets.length > 0 && (
+            <div className="active-tickets-list" role="status">
+              {activeTickets.map((ticket) => {
+                const serviceForTicket = services.find(
+                  (s) => s.name === ticket.service_name
+                )
+                const isSelectedService =
+                  serviceForTicket?.id === selectedServiceId
+                return (
+                  <div
+                    key={ticket.ticket_number}
+                    className={`ticket-card ${isSelectedService ? 'selected-service' : ''}`}
+                  >
+                    <div className="ticket-number">
+                      {ticket.ticket_number}
+                    </div>
+                    <span
+                      className={`status-badge status-${ticket.status}`}
+                    >
+                      {getTicketStatusLabel(ticket.status)}
+                    </span>
+                    <div className="ticket-info">
+                      <div className="ticket-info-row">
+                        <span className="ticket-info-label">Service</span>
+                        <span className="ticket-info-value">
+                          {ticket.service_name}
+                        </span>
+                      </div>
+                      <div className="ticket-info-row">
+                        <span className="ticket-info-label">Position</span>
+                        <span className="ticket-info-value">
+                          {ticket.queue_position}
+                        </span>
+                      </div>
+                      <div className="ticket-info-row">
+                        <span className="ticket-info-label">Est. wait</span>
+                        <span className="ticket-info-value">
+                          {ticket.estimated_wait_minutes} min
+                        </span>
+                      </div>
+                    </div>
+                    {!isSelectedService && serviceForTicket && (
+                      <button
+                        type="button"
+                        className="return-ticket-button"
+                        onClick={() => handleSelectService(serviceForTicket.id)}
+                      >
+                        View {ticket.service_name} →
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {terminalTickets.length > 0 && (
+            <div className="ticket-history">
+              <h3>Recent tickets</h3>
+              <div className="ticket-history-list">
+                {terminalTickets.map((ticket) => (
+                  <div
+                    key={ticket.ticket_number}
+                    className={`ticket-card terminal status-${ticket.status}`}
+                  >
+                    <div className="ticket-number">
+                      {ticket.ticket_number}
+                    </div>
+                    <span
+                      className={`status-badge status-${ticket.status}`}
+                    >
+                      {getTicketStatusLabel(ticket.status)}
+                    </span>
+                    <div className="ticket-info">
+                      <div className="ticket-info-row">
+                        <span className="ticket-info-label">Service</span>
+                        <span className="ticket-info-value">
+                          {ticket.service_name}
+                        </span>
+                      </div>
+                      <div className="ticket-info-row">
+                        <span className="ticket-info-label">Final status</span>
+                        <span className="ticket-info-value">
+                          {getTicketStatusLabel(ticket.status)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!selectedService && services.length > 0 && (
+            <p className="empty-state">
+              Please select a service to join its queue.
+            </p>
+          )}
         </section>
 
         {error && (
-          <div role="alert" className="error-message">
-            {error}
-          </div>
+          <div role="alert" className="error-message">{error}</div>
         )}
 
         <footer className="main-footer">

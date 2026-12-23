@@ -1,7 +1,11 @@
 import type {
+  AdminService,
   AssignStaffRequest,
+  CreateServiceRequest,
   CreateStaffRequest,
   Service,
+  ServiceStatusUpdateRequest,
+  UpdateServiceRequest,
   StaffAssignment,
   StaffTicket,
   Ticket,
@@ -11,6 +15,7 @@ import type {
 
 export const API_BASE_URL = 'http://127.0.0.1:8000'
 export const QUEUE_POLL_INTERVAL_MS = 5000
+export const STAFF_ASSIGNMENT_REFRESH_INTERVAL_MS = 30000
 export const STAFF_TOKEN_STORAGE_KEY = 'smartq_staff_token'
 export const STAFF_ROLE_STORAGE_KEY = 'smartq_staff_role'
 export const STAFF_ASSIGNED_SERVICE_IDS_STORAGE_KEY = 'smartq_staff_assigned_service_ids'
@@ -412,6 +417,16 @@ export function fetchServices(): Promise<Service[]> {
   )
 }
 
+export function fetchStaffProfile(): Promise<UserProfile> {
+  return requestJson<UserProfile>(
+    '/api/auth/me',
+    { headers: getStaffAuthHeaders() },
+    'Unable to load staff profile.',
+    true,
+    'staff'
+  )
+}
+
 export function createTicket(serviceId: number): Promise<Ticket> {
   return requestJson<Ticket>(
     '/api/tickets',
@@ -424,6 +439,16 @@ export function createTicket(serviceId: number): Promise<Ticket> {
       body: JSON.stringify({ service_id: serviceId }),
     },
     'Unable to generate your ticket.',
+    true,
+    'student'
+  )
+}
+
+export function fetchMyTickets(): Promise<Ticket[]> {
+  return requestJson<Ticket[]>(
+    '/api/tickets/my',
+    { headers: getStudentAuthHeaders() },
+    'Unable to load your tickets.',
     true,
     'student'
   )
@@ -608,6 +633,75 @@ export function removeAssignment(assignmentId: number): Promise<void> {
       headers: getStaffAuthHeaders(),
     },
     'Unable to remove service assignment.',
+    true,
+    'staff'
+  )
+}
+
+export function fetchAdminServices(): Promise<AdminService[]> {
+  return requestJson<AdminService[]>(
+    '/api/admin/services',
+    { headers: getStaffAuthHeaders() },
+    'Unable to load services.',
+    true,
+    'staff'
+  )
+}
+
+export function createService(
+  data: CreateServiceRequest
+): Promise<AdminService> {
+  return requestJson<AdminService>(
+    '/api/admin/services',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    },
+    'Unable to create service.',
+    true,
+    'staff'
+  )
+}
+
+export function updateService(
+  serviceId: number,
+  data: UpdateServiceRequest
+): Promise<AdminService> {
+  return requestJson<AdminService>(
+    `/api/admin/services/${serviceId}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify(data),
+    },
+    'Unable to update service.',
+    true,
+    'staff'
+  )
+}
+
+export function setServiceActive(
+  serviceId: number,
+  isActive: boolean
+): Promise<AdminService> {
+  return requestJson<AdminService>(
+    `/api/admin/services/${serviceId}/status`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getStaffAuthHeaders(),
+      },
+      body: JSON.stringify({ is_active: isActive } satisfies ServiceStatusUpdateRequest),
+    },
+    'Unable to update service status.',
     true,
     'staff'
   )

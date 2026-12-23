@@ -2,18 +2,30 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
 from app.dependencies import build_user_profile, get_current_user, require_roles
 from app.models import Service, StaffServiceAssignment, User, UserRole
-from app.schemas import UserProfileResponse, normalize_and_validate_email
+from app.schemas import (
+    AdminServiceResponse,
+    ServiceAssignmentSummary,
+    ServiceCreateRequest,
+    ServiceStatusUpdateRequest,
+    ServiceUpdateRequest,
+    UserProfileResponse,
+    normalize_and_validate_email,
+)
 from app.security import hash_password
 from app.services.audit import (
     AUDIT_ACTION_ADMIN_ACTIVATED,
     AUDIT_ACTION_ADMIN_CREATED,
     AUDIT_ACTION_ADMIN_DEACTIVATED,
     AUDIT_ACTION_ADMIN_ROLE_CHANGED,
+    AUDIT_ACTION_SERVICE_ACTIVATE,
+    AUDIT_ACTION_SERVICE_CREATE,
+    AUDIT_ACTION_SERVICE_DEACTIVATE,
+    AUDIT_ACTION_SERVICE_UPDATE,
     AUDIT_ACTION_STAFF_ASSIGNMENT_CREATE,
     AUDIT_ACTION_STAFF_ASSIGNMENT_DELETE,
     log_action,
@@ -87,6 +99,41 @@ def _admin_503() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Service temporarily unavailable due to database lock contention.",
+    )
+
+
+def _load_service_assignments(
+    session: Session, service_id: int
+) -> list[StaffServiceAssignment]:
+    return list(
+        session.scalars(
+            select(StaffServiceAssignment)
+            .options(joinedload(StaffServiceAssignment.user))
+            .where(StaffServiceAssignment.service_id == service_id)
+            .order_by(StaffServiceAssignment.id.asc())
+        ).all()
+    )
+
+
+def _build_admin_service(
+    service: Service, assignments: list[StaffServiceAssignment]
+) -> AdminServiceResponse:
+    return AdminServiceResponse(
+        id=service.id,
+        name=service.name,
+        description=service.description,
+        average_service_minutes=service.average_service_minutes,
+        is_active=service.is_active,
+        assignments=[
+            ServiceAssignmentSummary(
+                assignment_id=assignment.id,
+                user_id=assignment.user.id,
+                email=assignment.user.email,
+                full_name=assignment.user.full_name,
+                role=assignment.user.role,
+            )
+            for assignment in assignments
+        ],
     )
 
 
@@ -675,6 +722,236 @@ def remove_staff_assignment(
         )
 
         session.commit()
+    except OperationalError:
+        conn.rollback()
+        raise _admin_503()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error.",
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/services", response_model=list[AdminServiceResponse])
+def list_services(
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+):
+    services = db.scalars(
+        select(Service)
+        .options(
+            selectinload(Service.staff_assignments).joinedload(
+                StaffServiceAssignment.user
+            )
+        )
+        .order_by(Service.id.asc())
+    ).all()
+    return [_build_admin_service(service, service.staff_assignments) for service in services]
+
+
+@router.post(
+    "/services",
+    response_model=AdminServiceResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_service(
+    request: ServiceCreateRequest,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    request_db: Session = Depends(get_db),
+):
+    engine = request_db.get_bind()
+    conn = engine.connect()
+    try:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        session = Session(
+            bind=conn, join_transaction_mode="control_fully"
+        )
+
+        # Case-insensitive duplicate check inside the lock.
+        existing = session.scalar(
+            select(Service).where(func.lower(Service.name) == func.lower(request.name))
+        )
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A service with this name already exists.",
+            )
+
+        service = Service(
+            name=request.name,
+            description=request.description,
+            average_service_minutes=request.average_service_minutes,
+            is_active=True,
+        )
+        session.add(service)
+        session.flush()
+
+        log_action(
+            session,
+            AUDIT_ACTION_SERVICE_CREATE,
+            actor_id=current_user.id,
+            target_user_id=None,
+            detail={"service_id": service.id, "name": service.name},
+        )
+
+        response = _build_admin_service(service, [])
+        session.commit()
+        return response
+    except IntegrityError:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A service with this name already exists.",
+        )
+    except OperationalError:
+        conn.rollback()
+        raise _admin_503()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error.",
+        )
+    finally:
+        conn.close()
+
+
+@router.patch("/services/{service_id}", response_model=AdminServiceResponse)
+def update_service(
+    service_id: int,
+    request: ServiceUpdateRequest,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    request_db: Session = Depends(get_db),
+):
+    engine = request_db.get_bind()
+    conn = engine.connect()
+    try:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        session = Session(
+            bind=conn, join_transaction_mode="control_fully"
+        )
+
+        service = session.scalar(
+            select(Service).where(Service.id == service_id)
+        )
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Service not found.",
+            )
+
+        changes: dict = {}
+
+        if request.name is not None:
+            existing = session.scalar(
+                select(Service).where(
+                    func.lower(Service.name) == func.lower(request.name),
+                    Service.id != service_id,
+                )
+            )
+            if existing is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A service with this name already exists.",
+                )
+            service.name = request.name
+            changes["name"] = request.name
+
+        if request.description is not None:
+            service.description = request.description
+            changes["description"] = request.description
+
+        if request.average_service_minutes is not None:
+            service.average_service_minutes = request.average_service_minutes
+            changes["average_service_minutes"] = request.average_service_minutes
+
+        log_action(
+            session,
+            AUDIT_ACTION_SERVICE_UPDATE,
+            actor_id=current_user.id,
+            target_user_id=None,
+            detail={"service_id": service.id, "changes": changes},
+        )
+
+        assignments = _load_service_assignments(session, service_id)
+        response = _build_admin_service(service, assignments)
+        session.commit()
+        return response
+    except IntegrityError:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A service with this name already exists.",
+        )
+    except OperationalError:
+        conn.rollback()
+        raise _admin_503()
+    except HTTPException:
+        conn.rollback()
+        raise
+    except Exception:
+        conn.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal server error.",
+        )
+    finally:
+        conn.close()
+
+
+@router.patch("/services/{service_id}/status", response_model=AdminServiceResponse)
+def set_service_status(
+    service_id: int,
+    request: ServiceStatusUpdateRequest,
+    current_user: User = Depends(require_roles(UserRole.ADMIN)),
+    request_db: Session = Depends(get_db),
+):
+    engine = request_db.get_bind()
+    conn = engine.connect()
+    try:
+        conn.execute(text("BEGIN IMMEDIATE"))
+        session = Session(
+            bind=conn, join_transaction_mode="control_fully"
+        )
+
+        service = session.scalar(
+            select(Service).where(Service.id == service_id)
+        )
+        if service is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Service not found.",
+            )
+
+        service.is_active = request.is_active
+
+        log_action(
+            session,
+            AUDIT_ACTION_SERVICE_ACTIVATE
+            if request.is_active
+            else AUDIT_ACTION_SERVICE_DEACTIVATE,
+            actor_id=current_user.id,
+            target_user_id=None,
+            detail={
+                "service_id": service.id,
+                "name": service.name,
+                "is_active": request.is_active,
+            },
+        )
+
+        assignments = _load_service_assignments(session, service_id)
+        response = _build_admin_service(service, assignments)
+        session.commit()
+        return response
     except OperationalError:
         conn.rollback()
         raise _admin_503()
